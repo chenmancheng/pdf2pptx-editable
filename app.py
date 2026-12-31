@@ -32,10 +32,10 @@ def segmented(data: bytes) -> bytes:
         try:
             result = subprocess.run(
                 [sys.executable, "-X", "utf8", str(root / "upstream.py"), str(source), str(target)],
-                cwd=tmp, timeout=300, capture_output=True,
+                cwd=tmp, timeout=600, capture_output=True,
             )
         except subprocess.TimeoutExpired as exc:
-            raise HTTPException(504, "识别超过 5 分钟，请拆分文件后重试。") from exc
+            raise HTTPException(504, "识别超过 10 分钟，请拆分文件后重试。") from exc
         if result.returncode == 2:
             raise HTTPException(422, "部分页面没有识别到文字，请移除空白页或使用更清晰的 PDF。")
         if result.returncode:

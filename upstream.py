@@ -5,6 +5,24 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+def filter_scan(text, regions, height):
+    # Large standalone digits amid a title are often decorative strokes.
+    if any(len(t["text"]) >= 5 for t in text):
+        text = [t for t in text if not (
+            len(t["text"]) == 1 and t["text"].isdigit()
+            and t["font_size_pt"] > height * 0.15
+        )]
+    def clear_of_text(region):
+        x, y, r, b = region["bbox_pt"]
+        for line in text:
+            l, top, right, bottom = line["bbox_pt"]
+            overlap = max(0, min(r, right)-max(x, l)) * max(0, min(b, bottom)-max(y, top))
+            if overlap > 0.04 * (right-l) * (bottom-top):
+                return False
+        return True
+    return text, [region for region in regions if clear_of_text(region)] if text else []
+
+
 def convert(source: Path, output: Path) -> None:
     root = Path(__file__).resolve().parent
     sys.path[:0] = [str(root / "vendor/PDF2PPT/api"), str(root / ".upenv")]
@@ -16,9 +34,19 @@ def convert(source: Path, output: Path) -> None:
         for index, page in enumerate(pages["pages"]):
             if not page["has_text_layer"]:
                 from ocr_local import scan_elements
-                page["elements"], page["image_regions"] = scan_elements(source.resolve(), index)
+                text, regions = scan_elements(source.resolve(), index)
+                page["elements"], page["image_regions"] = filter_scan(
+                    text, regions, page["page_height_pt"]
+                )
+        if all(not page["has_text_layer"] and page["page_width_pt"] >= 1000
+               and page["page_width_pt"] == pages["pages"][0]["page_width_pt"]
+               and page["page_height_pt"] == pages["pages"][0]["page_height_pt"]
+               and page["page_width_pt"] > page["page_height_pt"] for page in pages["pages"]):
+            from illustrated import render
+            return render(source, pages["pages"], output)
         generate_pptx_from_ir(
             pages, output.resolve(), artifacts_dir=artifacts,
+            scanned_render_dpi=90, text_erase_mode="fill",
             scanned_page_mode="segmented", export_final_preview_images=False,
         )
 
@@ -34,4 +62,3 @@ if __name__ == "__main__":
         if "未识别出可编辑文字" in str(exc):
             sys.exit(2)
         raise
-

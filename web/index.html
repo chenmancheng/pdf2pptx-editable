@@ -58,7 +58,7 @@ summary{cursor:pointer;font-weight:600}
 </div>
 <div aria-live="polite">
 <h2 id="name">拖放 PDF 文件到这里</h2>
-<p id="state">单个文件不超过 20 MB，最多 30 页</p>
+<p id="state">单个文件不超过 20 MB，最多 50 页</p>
 </div>
 <input id="file" type="file" accept=".pdf,application/pdf" hidden>
 <div class="row">
@@ -91,7 +91,7 @@ function choose(files) {
   selected = file;
   error.textContent = '';
   title.textContent = file.name;
-  state.textContent = Math.ceil(file.size/1024).toLocaleString() + ' KB · 最多支持 30 页';
+  state.textContent = Math.ceil(file.size/1024).toLocaleString() + ' KB · 最多支持 50 页';
   pick.className = '';
   pick.textContent = '更换文件';
   save.hidden = true;
@@ -127,7 +127,7 @@ convert.onclick = async () => {
     convert.hidden = true;
     save.hidden = false;
     state.textContent = response.headers.get('X-Engine') === 'pdf2ppt'
-      ? 'PDF2PPT · 本地 OCR 完成，请核对识别结果。'
+      ? 'PDF2PPT · 本地 OCR 完成，请核对文字。无文字页保留为底图。'
       : '原生提取完成，可下载后检查文字和图片。';
     save.focus();
   } catch {

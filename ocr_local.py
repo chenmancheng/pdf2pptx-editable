@@ -40,7 +40,7 @@ def scan_elements(pdf_path: Path, page_index: int):
                          bbox_pt=[float(k / zoom) for k in (x, y, r, b)],
                          font_size_pt=float((b-y) / zoom * 0.85)))
     if not text:
-        raise ValueError(f"第 {page_index+1} 页未识别出可编辑文字。")
+        return [], []
     merged = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     regions = []

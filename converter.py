@@ -84,8 +84,8 @@ def convert(data: bytes) -> bytes:
     with doc:
         if doc.needs_pass:
             raise ValueError("请先解除 PDF 密码保护。")
-        if not 1 <= len(doc) <= 30:
-            raise ValueError("PDF 页数须为 1 至 30 页。")
+        if not 1 <= len(doc) <= 50:
+            raise ValueError("PDF 页数须为 1 至 50 页。")
         deck = Presentation()
         # A presentation has one canvas size. Fit subsequent pages without stretching.
         first = doc[0].rect

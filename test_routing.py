@@ -36,3 +36,17 @@ class RoutingTests(unittest.TestCase):
                         self.assertEqual(page["matched_bounds_5pt"], 2)
                         for bg in page["backgrounds"]:
                             self.assertLess(max(bg["nonwhite"].values()), 0.01)
+
+    def test_wide_scan_and_blank(self):
+        from pptx import Presentation
+        with TemporaryDirectory() as tmp:
+            fixtures(Path(tmp))
+            with pymupdf.open(Path(tmp) / "pair-scan.pdf") as original, pymupdf.open() as doc:
+                page = doc.new_page(width=1440, height=810)
+                page.show_pdf_page(page.rect, original, 0)
+                doc.new_page(width=1440, height=810)
+                result = export(UploadFile(BytesIO(doc.tobytes())))
+            deck = Presentation(BytesIO(result.body))
+            self.assertEqual(len(deck.slides), 2)
+            self.assertTrue(any("季度" in s.text for s in deck.slides[0].shapes if s.has_text_frame))
+            self.assertEqual(len(deck.slides[1].shapes), 1)
