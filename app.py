@@ -1,4 +1,5 @@
 """Local-only PDF conversion service."""
+from base64 import b64encode
 import logging
 import subprocess
 from io import BytesIO
@@ -11,18 +12,41 @@ from threading import Lock
 
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from title_fit import repair
 from edit_room import reserve
 from converter import ScanRequired, convert
+from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.0-rc.2", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.0-rc.3", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
 # MuPDF must not process concurrent documents in different threads.
 conversion_lock = Lock()
+preview_lock = Lock()
+previews = PreviewStore()
+
+
+@app.get("/preview/{key}/{page}")
+def slide_preview(key: str, page: int):
+    headers = {"Cache-Control": "no-store"}
+    with preview_lock:
+        entry = previews.get(key)
+        if entry is None:
+            raise HTTPException(410, "预览已过期，请重新转换。", headers=headers)
+        data, pages = entry
+        if not 1 <= page <= pages:
+            raise HTTPException(404, "页码超出范围。", headers=headers)
+        try:
+            from preview040 import preview
+            png, warnings = preview(data, page)
+        except Exception as exc:
+            raise HTTPException(422, "此页暂时无法预览，请下载后检查。", headers=headers) from exc
+    return JSONResponse({"image": b64encode(png).decode("ascii"), "warnings": warnings},
+                        headers=headers)
 
 
 @app.get("/")
@@ -106,11 +130,13 @@ def export(file: UploadFile, editing: bool = False):
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, "转换失败，请检查 PDF 中的图片或字体。") from exc
+    summary = object_summary(output)
     return Response(
         output,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": "attachment; filename=slides.pptx",
-                 "Cache-Control": "no-store", "X-Engine": engine, **object_summary(output)},
+                 "Cache-Control": "no-store", "X-Engine": engine, **summary,
+                 **previews.add(output, int(summary["X-Pages"]))},
     )
 
 
@@ -127,6 +153,7 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
             raise HTTPException(413, "文件超过 80 MB。")
         try:
             output, count, review = repair(data, [int(p) for p in pages.split(",")], scope)
+            page_count = len(Presentation(BytesIO(output)).slides)
         except Exception as exc:
             raise HTTPException(422, "请检查页码范围，使用未加密的拆页 PPTX 副本。") from exc
     return Response(
@@ -134,5 +161,5 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": "attachment; filename=fitted.pptx",
                  "Cache-Control": "no-store", "X-Fitted": str(count),
-                 "X-Review": ",".join(map(str, review))},
+                 "X-Review": ",".join(map(str, review)), **previews.add(output, page_count)},
     )
