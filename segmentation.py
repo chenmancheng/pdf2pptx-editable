@@ -53,3 +53,85 @@ def regions_for(image, text_mask, existing):
             continue
         accepted.append(rect)
     return accepted
+
+def supplemental_regions(image, text_mask):
+    """Extract bounded foreground subjects only when normal segmentation found nothing.
+
+    Returns a list of (rectangle, alpha mask) pairs at the source resolution.
+    """
+    height, width = image.shape[:2]
+    scale = min(1.0, 700 / width)
+    small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    sh, sw = small.shape[:2]
+    guard = cv2.resize(text_mask, (sw, sh), interpolation=cv2.INTER_AREA) > 0
+    guard = cv2.dilate(guard.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    # Hue suppresses the cream paper shared by many scanned illustrations.
+    saturation = hsv[:, :, 1]
+    hue = hsv[:, :, 0]
+    color = (saturation > 95) & ((hue > 33) | (saturation > 133))
+    ink = ((gray < 95) | color).astype(np.uint8)
+    ink[guard] = 0
+    ranked = []
+    for width_px in (1, 5):
+        core = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((width_px, width_px), np.uint8))
+        grouped = cv2.morphologyEx(core, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        grouped = cv2.dilate(grouped, np.ones((5, 5), np.uint8))
+        grouped[guard] = 0
+        contours, _ = cv2.findContours(grouped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, dx, dy = cv2.boundingRect(contour)
+            area = dx * dy
+            if not .0016 <= area / ink.size <= .39 or max(dx, dy) > 3.2 * min(dx, dy):
+                continue
+            if cv2.contourArea(contour) < area * .24:
+                continue
+            support = ink[y:y+dy, x:x+dx]
+            if np.count_nonzero(support) < .15 * area:
+                continue
+            strong_color = color[y:y+dy, x:x+dx] & (support > 0)
+            strength = np.count_nonzero(strong_color)
+            if strength < .065 * area or guard[y:y+dy, x:x+dx].any():
+                continue
+            if area < ink.size * .019:
+                # A dark, compact accent may be a valid subject, such as a hanging
+                # star. Pale small patches are often incomplete illustration details.
+                dark_color = (gray[y:y+dy, x:x+dx] < 108) & strong_color
+                if (np.count_nonzero(dark_color & (hue[y:y+dy, x:x+dx] > 90)) < .22 * area or
+                        max(dx, dy) > 1.45 * min(dx, dy) or
+                        x == 0 or y == 0 or x + dx == sw or y + dy == sh):
+                    continue
+            alpha = np.zeros((sh, sw), dtype=np.uint8)
+            cv2.drawContours(alpha, [contour], -1, 255, cv2.FILLED)
+            if area >= ink.size * .08 and width_px > 1:
+                # Recover lighter interiors and limbs from the neighborhood of the
+                # saturated seed. Keep this bounded to the original subject window.
+                roi = alpha[y:y+dy, x:x+dx]
+                allowed = ((saturation[y:y+dy, x:x+dx] > 46) |
+                           (gray[y:y+dy, x:x+dx] < 164))
+                neighborhood = cv2.dilate(roi, np.ones((67, 67), np.uint8)) > 0
+                allowed &= neighborhood & ~guard[y:y+dy, x:x+dx]
+                enriched = cv2.morphologyEx((allowed | (roi>0)).astype(np.uint8),
+                                            cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+                parts, _ = cv2.findContours(enriched, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                shape = np.zeros_like(roi)
+                if parts:
+                    cv2.drawContours(shape, [max(parts, key=cv2.contourArea)], -1, 255, cv2.FILLED)
+                    alpha[y:y+dy, x:x+dx] = shape
+            ranked.append((strength, (x, y, dx, dy), alpha))
+
+    pairs = []
+    for _, (x, y, dx, dy), alpha in sorted(ranked, key=lambda item: item[0], reverse=True):
+        left, top = int(x/scale), int(y/scale)
+        right, bottom = min(width, round((x+dx)/scale)), min(height, round((y+dy)/scale))
+        rect = left, top, right, bottom
+        if any(left < r and l < right and top < b and t < bottom for (l, t, r, b), _ in pairs):
+            continue
+        crop = alpha[y:y+dy, x:x+dx]
+        alpha = cv2.resize(crop, (right-left, bottom-top), interpolation=cv2.INTER_LINEAR)
+        if not np.any((alpha > 0) & (text_mask[top:bottom, left:right] > 0)):
+            pairs.append((rect, alpha))
+        if len(pairs) == 3:
+            break
+    return pairs

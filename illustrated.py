@@ -3,7 +3,7 @@ from io import BytesIO
 import unicodedata
 import sys
 from pathlib import Path
-from segmentation import regions_for
+from segmentation import regions_for, supplemental_regions
 
 runtime = Path(__file__).resolve().parent / "vendor/rebuild/skills/image-to-editable-ppt/cli/editppt/runtime"
 sys.path.insert(0, str(runtime))
@@ -21,6 +21,46 @@ from pptx.dml.color import RGBColor
 
 def picture(image):
     return BytesIO(cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 2])[1].tobytes())
+
+
+def sloped_title(gray):
+    """Measure a single dark title without fitting the scenery in its OCR box."""
+    height, width = gray.shape
+    if height < 100 or width < 2 * height or np.median(gray) < 180:
+        return None
+    dark_level = float(np.percentile(gray, 6))
+    if dark_level > 113:
+        return None
+    seed = cv2.inRange(gray, 0, min(134, round(dark_level + 18)))
+    rows, cols = np.nonzero(seed)
+    if len(rows) < max(300, .045 * gray.size):
+        return None
+    slope, intercept = np.polyfit(cols, rows, 1)
+    angle = float(np.degrees(np.arctan(slope)))
+    distance = rows - (slope * cols + intercept)
+    if not 5 <= abs(angle) <= 22 or np.std(distance) > .16 * height:
+        return None
+    # All horizontal sections must support the line, so isolated art is rejected.
+    sections = np.linspace(0, width, 7)
+    for left, right in zip(sections[:-1], sections[1:]):
+        section = (cols >= left) & (cols < right)
+        if section.sum() < .025 * len(rows) or abs(np.median(distance[section])) > .19 * height:
+            return None
+    cosine = 1 / np.hypot(1, slope)
+    sine = slope * cosine
+    u = cosine * cols + sine * rows
+    v = cosine * rows - sine * cols
+    u0, u1 = np.percentile(u, [1, 99])
+    v0, v1 = np.percentile(v, [1, 99])
+    if u1 - u0 < .73 * width:
+        return None
+    uc, vc = (u0 + u1) / 2, (v0 + v1) / 2
+    cx, cy = cosine * uc - sine * vc, sine * uc + cosine * vc
+    half_width, half_height = min(width / 2, (u1-u0) * .54), (v1-v0) * .66
+    box = (cx-half_width, cy-half_height, cx+half_width, cy+half_height)
+    radius = min(21, max(8, round(.12 * (v1-v0))))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*radius+1,)*2)
+    return angle, box, cv2.dilate(seed, kernel)
 
 
 def render(source, pages, output):
@@ -58,9 +98,12 @@ def render(source, pages, output):
                     dx,dy,dw,dh = measured["bbox"]
                     if dw > .85*(r-x) and dh > .65*(b-y):
                         box = (x+dx,y+dy,x+dx+dw,y+dy+dh)
-                labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
-                if b-y > 145 and dark and r-x > (b-y)*2 and np.percentile(gray, 6) < 115:
-                    # Fit a sloped headline to its dark glyphs, ignoring distant scenery.
+                sloped = sloped_title(gray) if len(line["text"].strip()) >= 4 else None
+                if sloped:
+                    angle, (l,t,hx,hy), ink = sloped
+                    box = (x+l,y+t,x+hx,y+hy)
+                    cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
+                elif b-y > 145 and dark and r-x > (b-y)*2 and np.percentile(gray, 6) < 115:
                     ink = cv2.inRange(gray,0,154)
                     rows, cols = np.nonzero(ink)
                     if measured["ok"] and len(rows)>300:
@@ -68,8 +111,6 @@ def render(source, pages, output):
                         residual = rows-(slope*cols+intercept)
                         if .075 < abs(slope) < .42 and np.std(residual)<.22*(b-y):
                             angle = float(np.degrees(np.arctan(slope)))
-                            labels[-1] = (*labels[-1][:3],angle)
-
                     k = min(33,2*round(.065*(b-y))+1)
                     ink = cv2.dilate(ink,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(k,k)))
                     cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
@@ -78,6 +119,7 @@ def render(source, pages, output):
                     cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
                 else:
                     cv2.rectangle(mask,(x-2,y-2),(r+2,b+2),255,-1)
+                labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
             patches = []
             existing = [bounds(region) for region in model["image_regions"]]
             for x,y,r,b in regions_for(image, blocked, existing):
@@ -86,6 +128,16 @@ def render(source, pages, output):
                     continue
                 patches.append((picture(image[y:b,x:r]),position(x,y,r,b)))
                 area[:] = 255
+            if not patches:
+                for (x, y, r, b), alpha in supplemental_regions(image, blocked):
+                    area = mask[y:b, x:r]
+                    foreground = alpha > 0
+                    if not foreground.any() or area[foreground].any():
+                        continue
+                    rgba = cv2.cvtColor(image[y:b, x:r], cv2.COLOR_BGR2BGRA)
+                    rgba[:, :, 3] = alpha
+                    patches.append((picture(rgba), position(x, y, r, b)))
+                    area[foreground] = 255
             # Fill only removed rectangles. Keep every other source pixel intact.
             if mask.any():
                 small = cv2.resize(image,(600,h//3),interpolation=cv2.INTER_AREA)

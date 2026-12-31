@@ -1,5 +1,6 @@
 """Compare strong source edges still present on the background in OCR regions."""
 import csv
+import gc
 from io import BytesIO
 import json
 from pathlib import Path
@@ -34,6 +35,8 @@ def score(folder):
                 edges += int(strong.sum())
                 hits += int((strong & (np.abs(before-after)<20)).sum())
             rows.append([path.stem, i, hits, edges])
+        del deck, slide
+        gc.collect()
     with (folder/"edges.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["文件","页码","保留强边缘","原稿强边缘"])

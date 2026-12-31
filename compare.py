@@ -1,6 +1,7 @@
 """Render a local batch in PowerPoint, then audit page fidelity and editability."""
 import argparse
 import csv
+import gc
 import os
 from pathlib import Path
 import subprocess
@@ -42,6 +43,7 @@ def audit(deck_path, source_dir, rerender):
     expected = [folder / f'{n+1:03}.png' for n in range(len(deck.slides))]
     if rerender or any(not p.exists() or p.stat().st_mtime < deck_path.stat().st_mtime for p in expected):
         subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', EXPORT], check=True,
+                       timeout=max(120, 6 * len(expected)),
                        env=dict(os.environ, AUDIT_FILE=str(deck_path.resolve()), AUDIT_RENDER=str(folder.resolve())))
     with pymupdf.open(source_dir / deck_path.with_suffix('.pdf').name) as doc:
         if len(doc) != len(deck.slides):
@@ -79,6 +81,7 @@ def main():
         print(path.stem, len(rows), 'MAE', round(np.mean([r[2] for r in rows]), 3),
               'text pages', sum(r[3]>0 for r in rows), 'picture pages', sum(r[4]>0 for r in rows), flush=True)
         all_rows.extend(rows)
+        gc.collect()
     if not all_rows:
         parser.error('no PPTX files')
     with (args.folder / 'compare.csv').open('w', newline='', encoding='utf-8-sig') as out:

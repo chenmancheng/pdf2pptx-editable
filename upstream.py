@@ -26,9 +26,12 @@ def filter_scan(text, regions, height):
 def convert(source: Path, output: Path) -> None:
     root = Path(__file__).resolve().parent
     sys.path[:0] = [str(root / "vendor/PDF2PPT/api"), str(root / ".upenv")]
+    import cv2
     from app.convert.pdf_parser import parse_pdf_to_ir
     from app.convert.pptx.generator import generate_pptx_from_ir
 
+    # Each conversion already runs in a separate process.
+    cv2.setNumThreads(1)
     with TemporaryDirectory(prefix="pdf2ppt-") as artifacts:
         pages = parse_pdf_to_ir(source.resolve(), artifacts)
         for index, page in enumerate(pages["pages"]):
