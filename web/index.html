@@ -44,11 +44,11 @@ summary{cursor:pointer;font-weight:600}
 <body>
 <header>
 <strong><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" fill="#4159de" rx="12"/><path d="M9 13h16v11H9z" fill="#a1b3ff"/><path d="M15 17h16v11H15z" fill="white"/></svg>拆页</strong>
-<small>本地体验版</small>
+<small>v0.3.0 · 本地测试版</small>
 </header>
 <main>
 <h1>PDF 转<em>可编辑 PPTX</em></h1>
-<p>将文字和图片拆成独立对象，下载后即可在 PowerPoint 或 WPS 中修改。</p>
+<p>提取可编辑文字和图片，下载后用 PowerPoint 或 WPS 修改。</p>
 <section aria-label="转换文件">
 <div id="zone">
 <div class="files" aria-hidden="true">
@@ -58,6 +58,7 @@ summary{cursor:pointer;font-weight:600}
 </div>
 <div aria-live="polite">
 <h2 id="name">拖放 PDF 文件到这里</h2>
+<p id="summary" hidden></p>
 <p id="state">单个文件不超过 20 MB，最多 50 页</p>
 </div>
 <input id="file" type="file" accept=".pdf,application/pdf" hidden>
@@ -89,6 +90,7 @@ function choose(files) {
   }
   if (url) URL.revokeObjectURL(url);
   selected = file;
+  byId('summary').hidden = true;
   error.textContent = '';
   title.textContent = file.name;
   state.textContent = Math.ceil(file.size/1024).toLocaleString() + ' KB · 最多支持 50 页';
@@ -126,9 +128,16 @@ convert.onclick = async () => {
     save.download = selected.name.replace(/\.pdf$/i, '.pptx');
     convert.hidden = true;
     save.hidden = false;
-    state.textContent = response.headers.get('X-Engine') === 'pdf2ppt'
-      ? 'PDF2PPT · 本地 OCR 完成，请核对文字。无文字页保留为底图。'
-      : '原生提取完成，可下载后检查文字和图片。';
+    const header = key => response.headers.get('X-' + key);
+    const flat = header('No-Picture-Pages');
+    const summary = byId('summary');
+    summary.textContent = header('Pages') + ' 页 · ' + header('Text-Boxes') +
+      ' 个文本框 · ' + header('Pictures') + ' 张非整页图片';
+    summary.hidden = false;
+    const route = header('Engine') === 'native' ? '原生提取' : '本地 OCR 与图文分离';
+    state.textContent = route + '完成。' + (flat
+      ? '第 ' + flat.split(',').join('、') + ' 页未拆出独立图片。'
+      : '') + '请核对文字、图块边缘和背景。';
     save.focus();
   } catch {
     state.textContent = '连接中断';

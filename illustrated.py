@@ -1,6 +1,14 @@
 """Render flattened illustrated slides using the PDF2PPT page model."""
 from io import BytesIO
 import unicodedata
+import sys
+from pathlib import Path
+from segmentation import regions_for
+
+runtime = Path(__file__).resolve().parent / "vendor/rebuild/skills/image-to-editable-ppt/cli/editppt/runtime"
+sys.path.insert(0, str(runtime))
+from page_text_metrics import measure_crop
+
 
 import cv2
 import numpy as np
@@ -32,6 +40,7 @@ def render(source, pages, output):
                         min(w,round(c*w/page.rect.width)),min(h,round(d*h/page.rect.height)))
             def position(x,y,r,b):
                 return tuple(Pt(k*960/w) for k in (x,y,r-x,b-y))
+            blocked = mask.copy()
             labels = []
             for line in model["elements"]:
                 x,y,r,b = bounds(line)
@@ -41,17 +50,37 @@ def render(source, pages, output):
                 gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
                 dark = np.median(gray)>125
                 color = np.median(crop[gray <= np.percentile(gray,6) if dark else gray >= np.percentile(gray,94)],axis=0)
-                labels.append((line["text"],(x,y,r,b),RGBColor(*map(int,color[::-1]))))
-                # On bright artwork preserve the landscape between dark strokes.
-                if np.median(gray) > 185 and np.percentile(gray, 6) < 115:
-                    ink = cv2.inRange(gray, 0, 154)
-                    ink = cv2.dilate(ink, np.ones((9, 9), np.uint8))
-                    cv2.bitwise_or(mask[y:b,x:r], ink, dst=mask[y:b,x:r])
+                blocked[y:b,x:r] = 255
+                measured = measure_crop(gray, clean_border=False)
+                angle = 0
+                box = (x,y,r,b)
+                if measured["ok"] and measured["line_count"] == 1 and b-y > 125:
+                    dx,dy,dw,dh = measured["bbox"]
+                    if dw > .85*(r-x) and dh > .65*(b-y):
+                        box = (x+dx,y+dy,x+dx+dw,y+dy+dh)
+                labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
+                if b-y > 145 and dark and r-x > (b-y)*2 and np.percentile(gray, 6) < 115:
+                    # Fit a sloped headline to its dark glyphs, ignoring distant scenery.
+                    ink = cv2.inRange(gray,0,154)
+                    rows, cols = np.nonzero(ink)
+                    if measured["ok"] and len(rows)>300:
+                        slope, intercept = np.polyfit(cols,rows,1)
+                        residual = rows-(slope*cols+intercept)
+                        if .075 < abs(slope) < .42 and np.std(residual)<.22*(b-y):
+                            angle = float(np.degrees(np.arctan(slope)))
+                            labels[-1] = (*labels[-1][:3],angle)
+
+                    k = min(33,2*round(.065*(b-y))+1)
+                    ink = cv2.dilate(ink,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(k,k)))
+                    cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
+                elif np.median(gray) > 185 and np.percentile(gray,6)<115:
+                    ink = cv2.dilate(cv2.inRange(gray,0,154),np.ones((9,9),np.uint8))
+                    cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
                 else:
                     cv2.rectangle(mask,(x-2,y-2),(r+2,b+2),255,-1)
             patches = []
-            for region in model["image_regions"]:
-                x,y,r,b = bounds(region)
+            existing = [bounds(region) for region in model["image_regions"]]
+            for x,y,r,b in regions_for(image, blocked, existing):
                 area = mask[y:b,x:r]
                 if not area.size or area.any():
                     continue
@@ -66,8 +95,10 @@ def render(source, pages, output):
             slide.shapes.add_picture(picture(image),0,0,deck.slide_width,deck.slide_height)
             for blob, box in patches:
                 slide.shapes.add_picture(blob,*box)
-            for value,(x,y,r,b),color in labels:
-                frame = slide.shapes.add_textbox(*position(x,y,r,b)).text_frame
+            for value,(x,y,r,b),color,angle in labels:
+                shape = slide.shapes.add_textbox(*position(x,y,r,b))
+                shape.rotation = angle
+                frame = shape.text_frame
                 frame.auto_size = MSO_AUTO_SIZE.NONE
                 frame.word_wrap = False
                 frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0

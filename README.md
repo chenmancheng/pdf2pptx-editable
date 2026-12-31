@@ -11,6 +11,8 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 git clone https://github.com/ZiChuanLan/PDF2PPT.git vendor/PDF2PPT
 git -C vendor/PDF2PPT checkout 4cd1999b011f81fe953aa9f02e7d8560ff8bb614
+git clone https://github.com/ningzimu/image-to-editable-ppt-skill.git vendor/rebuild
+git -C vendor/rebuild checkout 1ff050fd19015187a49603c359d2b5bbb107603d
 .\.venv\Scripts\python -m pip install --target .upenv --no-deps -r upstream-requirements.txt
 .\.venv\Scripts\python -m unittest -v
 .\.venv\Scripts\python test_converter.py --examples
@@ -46,3 +48,13 @@ git -C vendor/PDF2PPT checkout 4cd1999b011f81fe953aa9f02e7d8560ff8bb614
 运行 .venv/Scripts/python audit_decks.py examples/real 生成逐页 audit.csv。真实课件只保存在本地忽略目录。81 页均有文字对象，55 页至少一个非整页图片对象。数量不衡量文字正确率、图片完整性或底图修复质量。
 
 下一轮优先修复描边残影、文字倾斜和误切图块。增加保留原稿选项，对无独立图的页面单独提示。验收需人工比较原稿、导出页面及删除对象后的底图。
+
+## v0.3.0 本地测试版
+
+插画型 PDF 沿用 PDF2PPT 解析和本地 OCR，复用上游 editppt 的本地字形测量模块。新增图块检测、描边清理和部分斜标题角度恢复。网页下载前显示文本框、非整页图片数量和未拆出图片的页码。图块可能包含背景或只覆盖局部，需在 PowerPoint 中核对。
+
+四份 81 页在 PowerPoint 逐页渲染。包含非整页图片的页面从 55 增至 72，包含文本框的页面为 81。原稿与渲染结果的 RGB 平均绝对误差从 7.058 变为 7.148，量程为 0 至 255。文字准确率、真实插画分离率和所有页面的无残影率仍需标注验证。
+
+editppt 在四份文件的首页分别完成图像生成、对象重建和校验。四页共 21 个非整页图片对象。其 PowerPoint 渲染平均误差 19.160，本地增强版对应四页为 10.782。因此网页使用本地方案，重绘版作为单页对照。
+
+本地测试目录 examples/real、examples/release、examples/covers 分别存放基线、增强版和上游首页。compare.py 对指定目录的 PPTX 与同名 PDF 生成逐页 compare.csv，需要 Windows PowerPoint。对上游首页使用 --source examples/covers/pdf。residuals.py 依赖本次的 OCR 文件及上游准备目录，检测 OCR 区域中与原图匹配的强边缘，所得数据也会受插画边缘影响。

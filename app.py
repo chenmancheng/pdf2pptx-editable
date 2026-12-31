@@ -1,5 +1,9 @@
 """Local-only PDF conversion service."""
+import logging
 import subprocess
+from io import BytesIO
+from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 import sys
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -13,6 +17,7 @@ from converter import ScanRequired, convert
 
 app = FastAPI(docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
 # MuPDF must not process concurrent documents in different threads.
 conversion_lock = Lock()
@@ -39,8 +44,30 @@ def segmented(data: bytes) -> bytes:
         if result.returncode == 2:
             raise HTTPException(422, "部分页面没有识别到文字，请移除空白页或使用更清晰的 PDF。")
         if result.returncode:
+            logger.error("PDF2PPT exited with %s: %s", result.returncode,
+                         result.stderr.decode("utf-8", errors="replace")[-4000:])
             raise HTTPException(500, "本地 PDF2PPT 转换失败，请检查引擎安装或更换文件。")
         return target.read_bytes()
+
+
+def object_summary(data: bytes) -> dict[str, str]:
+    deck = Presentation(BytesIO(data))
+    text = pictures = 0
+    flat = []
+    for index, slide in enumerate(deck.slides, 1):
+        count = 0
+        for obj in slide.shapes:
+            if obj.has_text_frame and obj.text.strip():
+                text += 1
+            if obj.shape_type == MSO_SHAPE_TYPE.PICTURE and (
+                obj.width < deck.slide_width * .95 or obj.height < deck.slide_height * .95
+            ):
+                count += 1
+        pictures += count
+        if not count:
+            flat.append(str(index))
+    return {"X-Text-Boxes": str(text), "X-Pictures": str(pictures),
+            "X-No-Picture-Pages": ",".join(flat), "X-Pages": str(len(deck.slides))}
 
 
 @app.post("/convert")
@@ -56,6 +83,8 @@ def export(file: UploadFile):
             except ScanRequired:
                 output = segmented(data)
                 engine = "pdf2ppt"
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
@@ -64,5 +93,5 @@ def export(file: UploadFile):
         output,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": "attachment; filename=slides.pptx",
-                 "Cache-Control": "no-store", "X-Engine": engine},
+                 "Cache-Control": "no-store", "X-Engine": engine, **object_summary(output)},
     )

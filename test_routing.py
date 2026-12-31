@@ -48,5 +48,7 @@ class RoutingTests(unittest.TestCase):
                 result = export(UploadFile(BytesIO(doc.tobytes())))
             deck = Presentation(BytesIO(result.body))
             self.assertEqual(len(deck.slides), 2)
+            self.assertEqual(result.headers["X-Pages"], "2")
+            self.assertEqual(result.headers["X-No-Picture-Pages"], "2")
             self.assertTrue(any("季度" in s.text for s in deck.slides[0].shapes if s.has_text_frame))
             self.assertEqual(len(deck.slides[1].shapes), 1)
