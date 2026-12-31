@@ -9,10 +9,11 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from threading import Lock
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from title_fit import repair
 from converter import ScanRequired, convert
 
 app = FastAPI(docs_url=None, redoc_url=None)
@@ -102,4 +103,28 @@ def export(file: UploadFile):
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": "attachment; filename=slides.pptx",
                  "Cache-Control": "no-store", "X-Engine": engine, **object_summary(output)},
+    )
+
+
+@app.post("/fit")
+def fit_titles(file: UploadFile, pages: str = Form(...)):
+    limit = 80 * 1024**2
+    if not (file.filename or "").lower().endswith(".pptx"):
+        raise HTTPException(422, "请选择 PPTX 文件。")
+    if len(pages) > 2048 or not all(p.isdecimal() for p in pages.split(",")):
+        raise HTTPException(422, "请输入用逗号分隔的页码。")
+    with conversion_lock:
+        data = file.file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(413, "文件超过 80 MB。")
+        try:
+            output, count, review = repair(data, [int(p) for p in pages.split(",")])
+        except Exception as exc:
+            raise HTTPException(422, "请检查页码范围，使用未加密的拆页 PPTX 副本。") from exc
+    return Response(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={"Content-Disposition": "attachment; filename=fitted.pptx",
+                 "Cache-Control": "no-store", "X-Fitted": str(count),
+                 "X-Review": ",".join(map(str, review))},
     )

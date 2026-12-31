@@ -37,14 +37,19 @@ button:disabled{opacity:.7;cursor:wait}
 footer{font-size:13px;padding:16px 6px 2px}
 details{text-align:left;margin:28px auto;max-width:700px;font-size:14px}
 summary{cursor:pointer;font-weight:600}
-#error{color:#ac302b;margin:12px auto 0;overflow-wrap:anywhere}
+#error,#fit-error{color:#ac302b;margin:12px auto 0;overflow-wrap:anywhere}
+#fit-panel{margin-top:20px;padding:18px 22px}
+#fit-panel h2{margin:0}
+#fit-panel p{font-size:14px;margin:6px auto 12px;overflow-wrap:anywhere}
+#fit-panel .primary{padding:9px 20px}
+#fit-pages{width:min(100%,220px);padding:7px 10px;border:1px solid #c6cef2;border-radius:8px;font:inherit;color:inherit}
 @media(max-width:520px){.row{flex-direction:column;gap:8px}.primary{width:100%}#zone{padding:32px 12px}}
 </style>
 </head>
 <body>
 <header>
 <strong><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" fill="#4159de" rx="12"/><path d="M9 13h16v11H9z" fill="#a1b3ff"/><path d="M15 17h16v11H15z" fill="white"/></svg>拆页</strong>
-<small>v0.3.3 · 本地测试版</small>
+<small id="version">本地测试版</small>
 </header>
 <main>
 <h1>PDF 转<em>可编辑 PPTX</em></h1>
@@ -71,11 +76,38 @@ summary{cursor:pointer;font-weight:600}
 </div>
 <footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用）</footer>
 </section>
+<p id="legacy" hidden>当前转换服务尚未启用标题修复。<a href="http://127.0.0.1:8766/">打开 v0.4.0 本地测试版</a></p>
+<section hidden id="fit-panel" aria-labelledby="fit-heading">
+<h2 id="fit-heading">改字后标题越界了？</h2>
+<p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 80 MB。<br>
+每页只调整一个标题，选择未组合、横排单行、至少 4 字的文本框中字号最大的一个，同字号优先选靠上的。<br>
+支持格式统一的微软雅黑和宋体，最小调整至 14 磅。请在下载后复核排版。</p>
+<label for="fit-pages">需要调整的页码</label>
+<input id="fit-pages" type="text" placeholder="例如 2,31,43" required>
+<input id="fit-file" type="file" accept=".pptx" hidden>
+<p id="fit-status" role="status"></p>
+<div class="row">
+<button id="fit-pick">选择 PPTX 副本</button>
+<button id="fit-start" class="primary" hidden>辅助修复排版</button>
+<a id="fit-save" class="primary" hidden>下载调整后的副本</a>
+</div>
+<div id="fit-error" role="alert"></div>
+</section>
 <details><summary>如何判断文件是否适合转换？</summary>
 <p>原生 PDF 效果最佳。扫描件建议使用清晰、背景简单的页面，识别后请核对文字与图片边缘。复杂图表、装饰图形和图片中的文字可能无法独立编辑，字体和换行也可能变化。组合卡片可整体拖动，再单击组内文字即可编辑。长标题请开启框内换行并缩小字号。</p>
 </details>
 </main>
 <script>
+// An older local converter may still be serving the shared HTML.
+fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
+  if (schema.paths?.['/fit']?.post) {
+    byId('fit-panel').hidden = false;
+    byId('version').textContent = 'v0.4.0 · 本地测试版';
+  } else if (location.port === '8765') {
+    byId('legacy').hidden = false;
+  }
+}).catch(() => { byId('version').textContent = '本地测试版 · 未确认标题修复服务'; });
+
 const byId = id => document.getElementById(id);
 const zone = byId('zone'), input = byId('file'), pick = byId('pick');
 const convert = byId('convert'), save = byId('save'), error = byId('error');
@@ -144,6 +176,81 @@ convert.onclick = async () => {
     error.textContent = '请检查转换服务是否运行，然后重试。';
   } finally {
     pick.disabled = convert.disabled = false;
+  }
+};
+const fitFile = byId('fit-file'), fitPick = byId('fit-pick'), fitStart = byId('fit-start');
+const fitSave = byId('fit-save'), fitStatus = byId('fit-status'), fitError = byId('fit-error');
+const fitPages = byId('fit-pages');
+let fitSelected;
+fitPages.oninput = () => {
+  if (!fitSelected) return;
+  if (!fitSave.hidden) {
+    URL.revokeObjectURL(fitSave.href);
+    fitSave.removeAttribute('href');
+    fitSave.hidden = true;
+  }
+  fitStatus.textContent = fitSelected.name;
+  fitError.textContent = '';
+  fitStart.hidden = false;
+};
+fitPick.onclick = () => fitFile.click();
+fitFile.onchange = () => {
+  const file = fitFile.files[0];
+  fitFile.value = '';
+  if (!file || fitStart.disabled) return;
+  if (fitSave.hasAttribute('href')) {
+    URL.revokeObjectURL(fitSave.href);
+    fitSave.removeAttribute('href');
+  }
+  fitSelected = null;
+  fitSave.hidden = fitStart.hidden = true;
+  fitError.textContent = fitStatus.textContent = '';
+  if (!/\.pptx$/i.test(file.name) || !file.size || file.size > 80*1024*1024) {
+    fitError.textContent = '请选择一个非空 PPTX 文件，大小不超过 80 MB。';
+    return;
+  }
+  fitSelected = file;
+  fitStatus.textContent = file.name;
+  fitStart.hidden = false;
+  if (fitPages.value.trim()) fitStart.focus();
+  else fitPages.focus();
+};
+fitStart.onclick = async () => {
+  if (!fitSelected || fitStart.disabled) return;
+  const requested = fitPages.value.trim().replace(/\s*[,，、]\s*/g, ',');
+  if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(requested)) {
+    fitError.textContent = '请填写正整数页码，多个页码用逗号分隔。';
+    fitPages.focus();
+    return;
+  }
+  const body = new FormData();
+  body.append('file', fitSelected);
+  body.append('pages', [...new Set(requested.split(','))].join(','));
+  fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
+  fitError.textContent = '';
+  fitStatus.textContent = '正在检查文本框并调整字号…';
+  try {
+    const response = await fetch('/fit', {method:'POST', body});
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      fitStatus.textContent = fitSelected.name;
+      fitError.textContent = typeof data.detail === 'string' ? data.detail : '调整失败，请检查文件后重试。';
+      return;
+    }
+    const count = response.headers.get('X-Fitted');
+    const pages = response.headers.get('X-Review');
+    fitSave.href = URL.createObjectURL(await response.blob());
+    fitSave.download = fitSelected.name.replace(/\.pptx$/i, '-排版调整.pptx');
+    fitStatus.textContent = (count === null ? '处理完成。' : '已调整 ' + count + ' 个文本框。') +
+      (pages ? '请人工检查第 ' + pages.split(',').join('、') + ' 页。' : '请核对修改过的页面。');
+    fitStart.hidden = true;
+    fitSave.hidden = false;
+    fitSave.focus();
+  } catch {
+    fitStatus.textContent = fitSelected.name;
+    fitError.textContent = '连接中断，请检查服务后重试。';
+  } finally {
+    fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
   }
 };
 </script>
