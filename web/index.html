@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拆页 · PDF 转可编辑 PPTX</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#17233c;background:#f6f8fd;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+header,main{width:min(92%,960px);margin:auto}
+header,header strong,.files,.row{display:flex;align-items:center}
+header{justify-content:space-between;padding:24px 0}
+header strong{font-size:21px;gap:10px}
+header svg{width:36px}
+small,p,footer{color:#596983}
+header small{border:1px solid #dbe2ef;padding:4px 12px;border-radius:20px;background:white}
+main{text-align:center;padding:clamp(20px,6vh,74px) 0 40px}
+h1{font-size:clamp(28px,5vw,52px);letter-spacing:-.04em;line-height:1.3;margin:0}
+em{color:#4159de;font-style:normal}
+main>p{margin:14px auto 32px;text-wrap:balance}
+section{background:white;border-radius:24px;padding:14px;max-width:760px;margin:auto;box-shadow:0 20px 60px #2335860e,0 2px 6px #2335860a}
+#zone{background:linear-gradient(140deg,#f7faff,#f4f4ff);border:2px dashed #c6cef2;border-radius:16px;padding:42px 14px 34px}
+#zone.over{background:#e7edff;border-color:#4159de}
+.files,.row{justify-content:center;gap:20px}
+.files b{background:#fff;border:1px solid #e4e8f6;box-shadow:0 6px 14px #25389412;padding:14px 7px 9px;border-radius:9px;transform:rotate(-8deg)}
+.files b:last-child{transform:rotate(8deg)}
+.files span{display:block;font:bold 13px/1 system-ui;color:white;background:#ee5555;padding:6px;border-radius:5px}
+.files b:last-child span{background:#df632a}
+.files i{display:block;width:32px;height:10px;border-block:3px solid #dce1f5;margin:0 auto 10px}
+h2{font-size:19px;overflow-wrap:anywhere;margin:26px 0 4px}
+#state{margin:0 auto 20px;font-size:14px}
+button,a{font:inherit;cursor:pointer;border:0;color:#4159de;background:none;text-decoration:none}
+.primary{display:inline-block;padding:12px 38px;border-radius:11px;color:white;background:#4159de;font-weight:600;box-shadow:0 6px 14px #4058dd30}
+.primary:hover{background:#3348c0}
+button:disabled{opacity:.7;cursor:wait}
+[hidden]{display:none!important}
+footer{font-size:13px;padding:16px 6px 2px}
+details{text-align:left;margin:28px auto;max-width:700px;font-size:14px}
+summary{cursor:pointer;font-weight:600}
+#error{color:#ac302b;margin:12px auto 0;overflow-wrap:anywhere}
+@media(max-width:520px){.row{flex-direction:column;gap:8px}.primary{width:100%}#zone{padding:32px 12px}}
+</style>
+</head>
+<body>
+<header>
+<strong><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" fill="#4159de" rx="12"/><path d="M9 13h16v11H9z" fill="#a1b3ff"/><path d="M15 17h16v11H15z" fill="white"/></svg>拆页</strong>
+<small>本地体验版</small>
+</header>
+<main>
+<h1>PDF 转<em>可编辑 PPTX</em></h1>
+<p>将文字和图片拆成独立对象，下载后即可在 PowerPoint 或 WPS 中修改。</p>
+<section aria-label="转换文件">
+<div id="zone">
+<div class="files" aria-hidden="true">
+<b><i></i><span>PDF</span></b>
+<svg width="52" height="24" viewBox="0 0 52 24" fill="none" stroke="#677cec" stroke-width="2.5" stroke-linecap="round"><path d="M3 12h46m-9-9 9 9-9 9"/></svg>
+<b><i></i><span>PPTX</span></b>
+</div>
+<div aria-live="polite">
+<h2 id="name">拖放 PDF 文件到这里</h2>
+<p id="state">单个文件不超过 20 MB，最多 30 页</p>
+</div>
+<input id="file" type="file" accept=".pdf,application/pdf" hidden>
+<div class="row">
+<button id="pick" class="primary">选择 PDF 文件</button>
+<button id="convert" class="primary" hidden>开始转换</button>
+<a id="save" class="primary" hidden>下载 PPTX</a>
+</div>
+<div id="error" role="alert"></div>
+</div>
+<footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用）</footer>
+</section>
+<details><summary>如何判断文件是否适合转换？</summary>
+<p>原生 PDF 效果最佳。扫描件建议使用清晰、背景简单的页面，识别后请核对文字与图片边缘。复杂图表、装饰图形和图片中的文字可能无法独立编辑，字体和换行也可能变化。</p>
+</details>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const zone = byId('zone'), input = byId('file'), pick = byId('pick');
+const convert = byId('convert'), save = byId('save'), error = byId('error');
+const title = byId('name'), state = byId('state');
+let selected, url;
+function choose(files) {
+  if (!files.length || convert.disabled) return;
+  const file = files[0];
+  if (files.length !== 1 || !/\.pdf$/i.test(file.name) || !file.size || file.size > 20*1024*1024) {
+    error.textContent = '请选择一个非空 PDF 文件，大小不超过 20 MB。';
+    return;
+  }
+  if (url) URL.revokeObjectURL(url);
+  selected = file;
+  error.textContent = '';
+  title.textContent = file.name;
+  state.textContent = Math.ceil(file.size/1024).toLocaleString() + ' KB · 最多支持 30 页';
+  pick.className = '';
+  pick.textContent = '更换文件';
+  save.hidden = true;
+  convert.hidden = false;
+}
+pick.onclick = () => input.click();
+input.onchange = () => { choose(input.files); input.value = ''; };
+window.ondragover = event => event.preventDefault();
+window.ondrop = event => event.preventDefault();
+zone.ondragover = () => zone.classList.add('over');
+zone.ondragleave = () => zone.classList.remove('over');
+zone.ondrop = event => {
+  zone.classList.remove('over');
+  choose(event.dataTransfer.files);
+};
+convert.onclick = async () => {
+  const body = new FormData();
+  body.append('file', selected);
+  pick.disabled = convert.disabled = true;
+  error.textContent = '';
+  state.textContent = '正在提取图文并生成 PPTX，请保持页面打开…';
+  try {
+    const response = await fetch('/convert', {method:'POST', body});
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      error.textContent = typeof data.detail === 'string' ? data.detail : '请检查文件是否有效，或稍后重试。';
+      state.textContent = '转换失败';
+      return;
+    }
+    url = URL.createObjectURL(await response.blob());
+    save.href = url;
+    save.download = selected.name.replace(/\.pdf$/i, '.pptx');
+    convert.hidden = true;
+    save.hidden = false;
+    state.textContent = response.headers.get('X-Engine') === 'pdf2ppt'
+      ? 'PDF2PPT · 本地 OCR 完成，请核对识别结果。'
+      : '原生提取完成，可下载后检查文字和图片。';
+    save.focus();
+  } catch {
+    state.textContent = '连接中断';
+    error.textContent = '请检查转换服务是否运行，然后重试。';
+  } finally {
+    pick.disabled = convert.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
