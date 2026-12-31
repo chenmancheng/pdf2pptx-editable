@@ -121,6 +121,47 @@ def supplemental_regions(image, text_mask):
                     alpha[y:y+dy, x:x+dx] = shape
             ranked.append((strength, (x, y, dx, dy), alpha))
 
+    # Saturated purple subjects can be smaller than the general illustration
+    # threshold. Require an isolated, compact silhouette to exclude large fills.
+    purple = ((hue >= 122) & (hue <= 159) & (saturation >= 48) & (gray < 153))
+    purple[guard] = False
+    purple_grouped = cv2.morphologyEx(purple.astype(np.uint8), cv2.MORPH_CLOSE,
+                                      np.ones((7, 7), np.uint8))
+    contours, _ = cv2.findContours(purple_grouped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, dx, dy = cv2.boundingRect(contour)
+        area = dx * dy
+        if not .0018 <= area / ink.size <= .016 or max(dx, dy) > 2 * min(dx, dy):
+            continue
+        if cv2.contourArea(contour) < .35 * area:
+            continue
+        left, top = max(0, x-10), max(0, y-10)
+        right, bottom = min(sw, x+dx+10), min(sh, y+dy+10)
+        window = np.s_[top:bottom, left:right]
+        core = np.zeros((bottom-top, right-left), dtype=np.uint8)
+        local_contour = contour - np.array([left, top], dtype=np.int32)
+        cv2.drawContours(core, [local_contour], -1, 1, cv2.FILLED)
+        outer = cv2.dilate(core, np.ones((15, 15), np.uint8)) > 0
+        seed = purple[window] & (core > 0)
+        model = np.full(core.shape, cv2.GC_BGD, dtype=np.uint8)
+        model[outer] = cv2.GC_PR_BGD
+        model[core > 0] = cv2.GC_PR_FGD
+        model[seed] = cv2.GC_FGD
+        model[guard[window]] = cv2.GC_BGD
+        if not np.any(model == cv2.GC_FGD) or not np.any(model == cv2.GC_BGD):
+            continue
+        cv2.grabCut(small[window], model, None, None, None, 2, cv2.GC_INIT_WITH_MASK)
+        silhouette = np.isin(model, (cv2.GC_FGD, cv2.GC_PR_FGD)).astype(np.uint8)
+        parts, _ = cv2.findContours(silhouette, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not parts:
+            continue
+        alpha = np.zeros((sh, sw), dtype=np.uint8)
+        cv2.drawContours(alpha[window], [max(parts, key=cv2.contourArea)], -1, 255, cv2.FILLED)
+        if np.any(alpha[guard]):
+            continue
+        x, y, dx, dy = cv2.boundingRect(alpha)
+        ranked.append((area, (x, y, dx, dy), alpha))
+
     pairs = []
     for _, (x, y, dx, dy), alpha in sorted(ranked, key=lambda item: item[0], reverse=True):
         left, top = int(x/scale), int(y/scale)

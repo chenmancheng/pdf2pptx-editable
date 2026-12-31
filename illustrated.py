@@ -4,6 +4,7 @@ import unicodedata
 import sys
 from pathlib import Path
 from segmentation import regions_for, supplemental_regions
+from repair032 import repair_object_background
 
 runtime = Path(__file__).resolve().parent / "vendor/rebuild/skills/image-to-editable-ppt/cli/editppt/runtime"
 sys.path.insert(0, str(runtime))
@@ -121,6 +122,7 @@ def render(source, pages, output):
                     cv2.rectangle(mask,(x-2,y-2),(r+2,b+2),255,-1)
                 labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
             patches = []
+            transparent_objects = np.zeros_like(mask)
             existing = [bounds(region) for region in model["image_regions"]]
             for x,y,r,b in regions_for(image, blocked, existing):
                 area = mask[y:b,x:r]
@@ -138,13 +140,18 @@ def render(source, pages, output):
                     rgba[:, :, 3] = alpha
                     patches.append((picture(rgba), position(x, y, r, b)))
                     area[foreground] = 255
+                    transparent_objects[y:b, x:r][foreground] = 255
             # Fill only removed rectangles. Keep every other source pixel intact.
             if mask.any():
                 small = cv2.resize(image,(600,h//3),interpolation=cv2.INTER_AREA)
                 holes = cv2.resize(cv2.dilate(mask,np.ones((7,7),np.uint8)),(600,h//3))
                 fill = cv2.inpaint(small,holes,3,cv2.INPAINT_NS)
-                cv2.copyTo(cv2.resize(fill,(w,h)),mask,image)
-            slide.shapes.add_picture(picture(image),0,0,deck.slide_width,deck.slide_height)
+                background = cv2.copyTo(cv2.resize(fill,(w,h)),mask,image.copy())
+                if transparent_objects.any():
+                    repair_object_background(image, background, transparent_objects, blocked)
+            else:
+                background = image
+            slide.shapes.add_picture(picture(background),0,0,deck.slide_width,deck.slide_height)
             for blob, box in patches:
                 slide.shapes.add_picture(blob,*box)
             for value,(x,y,r,b),color,angle in labels:

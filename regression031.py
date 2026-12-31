@@ -1,4 +1,4 @@
-"""Compare the v0.3.1 candidate with frozen v0.3.0 Office exports."""
+"""Convert the four verified PDFs and compare their Office exports page by page."""
 import argparse
 import csv
 import gc
@@ -20,13 +20,13 @@ def cached(source, index):
     return json.loads((CACHE / f"{source.stem}-{index+1}.json").read_text(encoding="utf8"))
 
 
-def convert(names):
+def convert(names, output):
     sys.path.insert(0, ".upenv")
     import upstream
     with patch("ocr_local.scan_elements", cached):
         for name in names:
             print(name, flush=True)
-            upstream.convert(PDF / f"{name}.pdf", OUT / f"{name}.pptx")
+            upstream.convert(PDF / f"{name}.pdf", output / f"{name}.pptx")
             gc.collect()
 
 
@@ -40,9 +40,9 @@ def read(folder, filename):
     return rows
 
 
-def report():
+def report(baseline, output):
     data = []
-    for folder in (BASE, OUT):
+    for folder in (baseline, output):
         metrics = read(folder, "compare.csv")
         edges = read(folder, "edges.csv")
         data.append({k: metrics[k] + edges[k] for k in KEYS})
@@ -51,7 +51,7 @@ def report():
               "pictures", sum(v[2] for v in metrics.values()),
               "picture pages", sum(v[2]>0 for v in metrics.values()),
               "edge ratio", sum(v[0] for v in edges.values()) / sum(v[1] for v in edges.values()))
-    with (OUT / "regression.csv").open("w", encoding="utf-8-sig", newline="") as f:
+    with (output / "regression.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         fields = ["MAE", "文本框", "非整页图", "底图", "保留强边缘", "原稿强边缘"]
         writer.writerow(["文件","页码"] + [v+s for v in ("旧","新") for s in fields]
@@ -66,13 +66,17 @@ if __name__ == "__main__":
     parser.add_argument("--stage", choices=["full","convert","audit","report"], default="full")
     parser.add_argument("--file", choices=NAMES, action="append",
                         help="Convert selected files. Audit still requires all four.")
+    parser.add_argument("--baseline", type=Path, default=BASE)
+    parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
     stage = args.stage
-    OUT.mkdir(parents=True, exist_ok=True)
+    if args.output.resolve() == args.baseline.resolve():
+        parser.error("Output must be separate from the baseline")
+    args.output.mkdir(parents=True, exist_ok=True)
     if stage in ("full","convert"):
-        convert(args.file or NAMES)
+        convert(args.file or NAMES, args.output)
     if stage in ("full","audit"):
         for script in ("compare.py", "residuals.py"):
-            subprocess.run([sys.executable, "-X", "utf8", script, str(OUT)], check=True)
+            subprocess.run([sys.executable, "-X", "utf8", script, str(args.output)], check=True)
     if stage != "convert":
-        report()
+        report(args.baseline, args.output)
