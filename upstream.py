@@ -23,17 +23,34 @@ def filter_scan(text, regions, height):
     return text, [region for region in regions if clear_of_text(region)] if text else []
 
 
-def convert(source: Path, output: Path) -> None:
+def scan_only_pages(source):
+    """Skip table and embedded image extraction for full-page illustrated scans."""
+    import pymupdf
+    with pymupdf.open(source) as doc:
+        first = doc[0].rect
+        if first.width < 1000 or first.width <= first.height:
+            return None
+        pages = []
+        for page in doc:
+            if page.rect != first or page.rotation or page.get_text("text").strip():
+                return None
+            pages.append(dict(has_text_layer=False, page_width_pt=first.width,
+                              page_height_pt=first.height))
+        return {"pages": pages}
+
+
+def convert(source: Path, output: Path, editing=False) -> None:
     root = Path(__file__).resolve().parent
     sys.path[:0] = [str(root / "vendor/PDF2PPT/api"), str(root / ".upenv")]
     import cv2
-    from app.convert.pdf_parser import parse_pdf_to_ir
-    from app.convert.pptx.generator import generate_pptx_from_ir
 
     # Each conversion already runs in a separate process.
     cv2.setNumThreads(1)
     with TemporaryDirectory(prefix="pdf2ppt-") as artifacts:
-        pages = parse_pdf_to_ir(source.resolve(), artifacts)
+        pages = scan_only_pages(source)
+        if pages is None:
+            from app.convert.pdf_parser import parse_pdf_to_ir
+            pages = parse_pdf_to_ir(source.resolve(), artifacts)
         for index, page in enumerate(pages["pages"]):
             if not page["has_text_layer"]:
                 from ocr_local import scan_elements
@@ -46,21 +63,30 @@ def convert(source: Path, output: Path) -> None:
                and page["page_height_pt"] == pages["pages"][0]["page_height_pt"]
                and page["page_width_pt"] > page["page_height_pt"] for page in pages["pages"]):
             from illustrated import render
-            return render(source, pages["pages"], output)
+            return render(source, pages["pages"], output, editing=editing)
+        from app.convert.pptx.generator import generate_pptx_from_ir
         generate_pptx_from_ir(
             pages, output.resolve(), artifacts_dir=artifacts,
             scanned_render_dpi=90, text_erase_mode="fill",
             scanned_page_mode="segmented", export_final_preview_images=False,
         )
+        if editing:
+            from pptx import Presentation
+            from edit_room import reserve
+            deck = Presentation(output)
+            for slide in deck.slides:
+                reserve(slide, deck.slide_width, deck.slide_height)
+            deck.save(output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--editing", action="store_true")
     args = parser.parse_args()
     try:
-        convert(args.source, args.output)
+        convert(args.source, args.output, args.editing)
     except ValueError as exc:
         if "未识别出可编辑文字" in str(exc):
             sys.exit(2)

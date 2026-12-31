@@ -1,5 +1,7 @@
 """Local-only PDF conversion service."""
 from base64 import b64encode
+from contextlib import contextmanager
+from time import monotonic
 import logging
 import subprocess
 from io import BytesIO
@@ -16,11 +18,10 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from title_fit import repair
-from edit_room import reserve
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.0-rc.3", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.0", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
@@ -28,6 +29,26 @@ MAX_BYTES = 20 * 1024 * 1024
 conversion_lock = Lock()
 preview_lock = Lock()
 previews = PreviewStore()
+
+
+@app.middleware("http")
+async def local_requests(request, call_next):
+    # Browser forms can send a multipart upload without a CORS preflight.
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin and origin != str(request.base_url).rstrip("/"):
+            return JSONResponse({"detail": "请从本机拆页页面提交文件。"}, status_code=403)
+        limit = {"/convert": MAX_BYTES, "/fit": 80 * 1024**2}.get(request.url.path)
+        length = request.headers.get("content-length", "")
+        if limit and length.isdecimal() and (len(length) > 12 or int(length) > limit + 65536):
+            return JSONResponse({"detail": f"文件超过 {limit // 1024**2} MB。"}, status_code=413)
+        if limit and conversion_lock.locked():
+            return JSONResponse({"detail": "正在处理其他文件，请稍后重试。"},
+                                status_code=503, headers={"Retry-After": "5"})
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.get("/preview/{key}/{page}")
@@ -54,15 +75,28 @@ def home():
     return FileResponse(Path(__file__).parent / "web/index.html")
 
 
-def segmented(data: bytes) -> bytes:
+@contextmanager
+def conversion_slot():
+    if not conversion_lock.acquire(blocking=False):
+        raise HTTPException(503, "正在处理其他文件，请稍后重试。", headers={"Retry-After": "5"})
+    try:
+        yield
+    finally:
+        conversion_lock.release()
+
+
+def segmented(data: bytes, editing=False) -> bytes:
     root = Path(__file__).resolve().parent
     with TemporaryDirectory(prefix="slides-") as tmp:
         source = Path(tmp) / "input.pdf"
         target = Path(tmp) / "output.pptx"
         source.write_bytes(data)
         try:
+            command = [sys.executable, "-X", "utf8", str(root / "upstream.py"), str(source), str(target)]
+            if editing:
+                command.append("--editing")
             result = subprocess.run(
-                [sys.executable, "-X", "utf8", str(root / "upstream.py"), str(source), str(target)],
+                command,
                 cwd=tmp, timeout=600, capture_output=True,
             )
         except subprocess.TimeoutExpired as exc:
@@ -70,8 +104,7 @@ def segmented(data: bytes) -> bytes:
         if result.returncode == 2:
             raise HTTPException(422, "部分页面没有识别到文字，请移除空白页或使用更清晰的 PDF。")
         if result.returncode:
-            logger.error("PDF2PPT exited with %s: %s", result.returncode,
-                         result.stderr.decode("utf-8", errors="replace")[-4000:])
+            logger.error("PDF2PPT exited with status %s", result.returncode)
             raise HTTPException(500, "本地 PDF2PPT 转换失败，请检查引擎安装或更换文件。")
         return target.read_bytes()
 
@@ -106,36 +139,31 @@ def object_summary(data: bytes) -> dict[str, str]:
 
 @app.post("/convert")
 def export(file: UploadFile, editing: bool = False):
+    started = monotonic()
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "文件超过 20 MB。")
     try:
-        with conversion_lock:
+        with conversion_slot():
             try:
                 output = convert(data)
                 engine = "native"
             except ScanRequired:
-                output = segmented(data)
+                output = segmented(data, editing)
                 engine = "pdf2ppt"
-                if editing:
-                    deck = Presentation(BytesIO(output))
-                    for slide in deck.slides:
-                        reserve(slide, deck.slide_width, deck.slide_height)
-                    stream = BytesIO()
-                    deck.save(stream)
-                    output = stream.getvalue()
+            summary = object_summary(output)
     except HTTPException:
         raise
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, "转换失败，请检查 PDF 中的图片或字体。") from exc
-    summary = object_summary(output)
     return Response(
         output,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": "attachment; filename=slides.pptx",
                  "Cache-Control": "no-store", "X-Engine": engine, **summary,
+                 "X-Elapsed-Ms": str(round((monotonic() - started) * 1000)),
                  **previews.add(output, int(summary["X-Pages"]))},
     )
 
@@ -147,7 +175,7 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
         raise HTTPException(422, "请选择 PPTX 文件。")
     if len(pages) > 2048 or not all(p.isdecimal() for p in pages.split(",")):
         raise HTTPException(422, "请输入用逗号分隔的页码。")
-    with conversion_lock:
+    with conversion_slot():
         data = file.file.read(limit + 1)
         if len(data) > limit:
             raise HTTPException(413, "文件超过 80 MB。")

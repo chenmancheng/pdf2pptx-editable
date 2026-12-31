@@ -67,7 +67,7 @@ def sloped_title(gray):
     return angle, box, cv2.dilate(seed, kernel)
 
 
-def render(source, pages, output):
+def render(source, pages, output, editing=False):
     deck = Presentation()
     with pymupdf.open(source) as doc:
         deck.slide_width = Pt(960)
@@ -212,4 +212,8 @@ def render(source, pages, output):
             for i, items in enumerate(members):
                 if items:
                     slide.shapes.add_group_shape([pictures[i], *items])
+    if editing:
+        from edit_room import reserve
+        for slide in deck.slides:
+            reserve(slide, deck.slide_width, deck.slide_height)
     deck.save(output)

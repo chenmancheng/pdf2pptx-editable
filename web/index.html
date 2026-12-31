@@ -52,7 +52,29 @@ summary{cursor:pointer;font-weight:600}
 .preview p{margin:4px auto 10px}
 .preview ul{border-radius:10px;padding:10px 12px 10px 32px;text-align:left;background:#fff6e8;color:#784210;overflow-wrap:anywhere}
 .preview .failed{color:#ac302b}
-@media(max-width:520px){.row{flex-direction:column;gap:8px}.primary{width:100%}#zone{padding:32px 12px}}
+:focus-visible{outline:3px solid #4861db;outline-offset:4px}
+#editing-label,#scope-label{display:block;text-align:left;background:#f6f8fd;border-radius:12px;padding:12px 16px;font-size:14px;margin:14px auto;color:#415170;cursor:pointer}
+input[type=checkbox]{accent-color:#4159de;width:17px;height:17px;vertical-align:middle;margin:0 5px 2px 0}
+#summary{font-weight:600;color:#284e9a}
+.wait{margin:12px auto 0;color:#3651ac;font-size:14px;font-variant-numeric:tabular-nums}
+.wait:before{content:"";display:inline-block;width:12px;height:12px;border:2px solid #c6cef2;border-top-color:#3651ac;border-radius:50%;vertical-align:middle;margin-right:8px;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.wait:before{animation:none}}
+@media(max-width:520px){
+  .row{flex-direction:column;gap:8px}
+  .primary{width:100%}
+  header{padding:16px 0;flex-wrap:wrap;gap:6px}
+  main{padding-top:12px}
+  main>p{margin-bottom:18px}
+  #zone{padding:24px 12px}
+  button,.preview input,#fit-pages{min-height:44px}
+  .preview input,#fit-pages{font-size:16px}
+  #fit-panel{padding:16px 12px}
+  #fit-pages{display:block;width:100%;margin:6px auto}
+  .preview form{display:grid;grid-template-columns:1fr 1fr}
+  .preview form label{grid-row:1;grid-column:1/-1}
+  .preview button[type=submit]{grid-column:1/-1;grid-row:2}
+}
 </style>
 </head>
 <body>
@@ -75,6 +97,7 @@ summary{cursor:pointer;font-weight:600}
 <p id="summary" hidden></p>
 <p id="state">单个文件不超过 20 MB，最多 50 页</p>
 </div>
+<div id="convert-wait" class="wait" hidden></div>
 <input id="file" type="file" accept=".pdf,application/pdf" hidden>
 <div class="row">
 <button id="pick" class="primary">选择 PDF 文件</button>
@@ -88,7 +111,7 @@ summary{cursor:pointer;font-weight:600}
 <footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用）</footer>
 <div id="convert-preview" class="preview" hidden></div>
 </section>
-<p id="legacy" hidden>体验逐页预览和质量提示。<a href="http://127.0.0.1:8771/">打开 v0.4.0 RC3</a></p>
+<p id="legacy" hidden><a href="http://127.0.0.1:8772/">打开新版拆页 v0.4.0</a></p>
 <section hidden id="fit-panel" aria-labelledby="fit-heading">
 <h2 id="fit-heading">改字后文字越界了？</h2>
 <p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 80 MB。<br>
@@ -97,9 +120,10 @@ summary{cursor:pointer;font-weight:600}
 <label hidden id="scope-label"><input type="checkbox" id="extended"> 同时检查正文、组内文字、手动换行和倾斜标题（至少 4 字）<br>
 此选项也可能缩小本页未改过的文字，保留原换行。多行框可能向上扩展最多 12 磅。<br></label>
 <label for="fit-pages">需要调整的页码</label>
-<input id="fit-pages" type="text" placeholder="例如 2,31,43" required>
+<input id="fit-pages" type="text" placeholder="例如 2,31,43" required maxlength="2048">
 <input id="fit-file" type="file" accept=".pptx" hidden>
 <p id="fit-status" role="status"></p>
+<div id="fit-wait" class="wait" hidden></div>
 <div class="row">
 <button id="fit-pick">选择 PPTX 副本</button>
 <button id="fit-start" class="primary" hidden>辅助修复排版</button>
@@ -127,6 +151,7 @@ summary{cursor:pointer;font-weight:600}
 </details>
 </main>
 <script>
+const byId = id => document.getElementById(id);
 // An older local converter may still be serving the shared HTML.
 fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
   if (schema.paths?.['/fit']?.post) {
@@ -134,15 +159,72 @@ fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
     byId('version').textContent = 'v0.4.0 · 本地测试版';
   }
   const version = schema.info?.version;
-  if (version === '0.4.0-rc.3' || version === '0.4.0-rc.2') {
+  const release = version === '0.4.0';
+  if (release || version === '0.4.0-rc.3' || version === '0.4.0-rc.2') {
     byId('editing-label').hidden = byId('scope-label').hidden = false;
-    byId('version').textContent = version === '0.4.0-rc.3'
-      ? 'v0.4.0 RC3 · 本地测试版' : 'v0.4.0 RC2 · 本地测试版';
+    byId('version').textContent = release ? 'v0.4.0 · 本地版' :
+      'v' + version.replace('-rc.', ' RC') + ' · 本地测试版';
   }
-  byId('legacy').hidden = version === '0.4.0-rc.3';
+  byId('legacy').hidden = release;
 }).catch(() => { byId('version').textContent = '本地测试版 · 未确认标题修复服务'; });
 
-const byId = id => document.getElementById(id);
+function waiting(element) {
+  const start = performance.now();
+  const elapsed = () => Math.floor((performance.now() - start) / 1000);
+  const update = () => {
+    element.textContent = '已等待 ' + elapsed() + ' 秒' +
+      (elapsed() >= 60 ? ' · 请保持页面打开，无需重复提交。' : '');
+  };
+  update();
+  element.hidden = false;
+  const timer = setInterval(update, 1000);
+  return {
+    elapsed,
+    stop() {
+      clearInterval(timer);
+      element.hidden = true;
+    }
+  };
+}
+
+async function checkFile(file, type, limit) {
+  if (!file.name.toLowerCase().endsWith('.' + type.toLowerCase())) return '请选择 ' + type + ' 文件。';
+  if (!file.size) return '文件为空，请重新导出后再试。';
+  if (file.size > limit * 1024 ** 2) return '文件超过 ' + limit + ' MB，请压缩或拆分后重试。';
+  try {
+    const head = await file.slice(0,1024).text();
+    if (type === 'PDF' ? !head.includes('%PDF-') : !head.startsWith('PK\x03\x04')) {
+      return '文件内容与 ' + type + ' 格式不符，请确认已解除加密并重新导出。';
+    }
+  } catch {
+    return '无法读取文件，请检查文件是否已移动或删除。';
+  }
+}
+
+async function requestDeck(path, body) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12 * 60 * 1000);
+  try {
+    const response = await fetch(path, {method:'POST', body, signal:controller.signal});
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const fallback = response.status === 503 || response.status === 429
+        ? '服务正在处理其他文件，请稍后重试。' : '处理失败，请检查文件后重试。';
+      return {error: typeof data.detail === 'string' ? data.detail : fallback};
+    }
+    const blob = await response.blob();
+    if (await blob.slice(0,4).text() !== 'PK\x03\x04') {
+      return {error:'没有收到有效的 PPTX 文件，请重试。'};
+    }
+    return {response, blob};
+  } catch {
+    return {error: controller.signal.aborted
+      ? '等待超过 12 分钟，本次已停止等待。请稍后拆分文件再试。'
+      : '连接中断，请确认本地服务正在运行后重试。'};
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 function previewPanel(host) {
   let pending, current, token, total;
   host.append(byId('preview-ui').content.cloneNode(true));
@@ -233,11 +315,14 @@ const zone = byId('zone'), input = byId('file'), pick = byId('pick');
 const convert = byId('convert'), save = byId('save'), error = byId('error');
 const title = byId('name'), state = byId('state');
 let selected, url;
-function choose(files) {
+async function choose(files) {
   if (!files.length || convert.disabled) return;
   const file = files[0];
-  if (files.length !== 1 || !/\.pdf$/i.test(file.name) || !file.size || file.size > 20*1024*1024) {
-    error.textContent = '请选择一个非空 PDF 文件，大小不超过 20 MB。';
+  byId('editing').disabled = pick.disabled = convert.disabled = true;
+  const issue = files.length === 1 ? await checkFile(file, 'PDF', 20) : '一次只能选择一个 PDF 文件。';
+  byId('editing').disabled = pick.disabled = convert.disabled = false;
+  if (issue) {
+    error.textContent = issue + (selected ? ' 当前文件未更换。' : '');
     return;
   }
   if (url) URL.revokeObjectURL(url);
@@ -250,6 +335,7 @@ function choose(files) {
   pick.className = '';
   pick.textContent = '更换文件';
   save.hidden = true;
+  convert.textContent = '开始转换';
   convert.hidden = false;
 }
 pick.onclick = () => input.click();
@@ -263,20 +349,23 @@ zone.ondrop = event => {
   choose(event.dataTransfer.files);
 };
 convert.onclick = async () => {
+  if (!selected || convert.disabled) return;
   const body = new FormData();
   body.append('file', selected);
   byId('editing').disabled = pick.disabled = convert.disabled = true;
   error.textContent = '';
-  state.textContent = '正在提取图文并生成 PPTX，请保持页面打开…';
+  state.textContent = '正在转换，请保持页面打开。多页扫描件可能需要几分钟。';
+  const wait = waiting(byId('convert-wait'));
   try {
-    const response = await fetch('/convert?editing=' + byId('editing').checked, {method:'POST', body});
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      error.textContent = typeof data.detail === 'string' ? data.detail : '请检查文件是否有效，或稍后重试。';
-      state.textContent = '转换失败';
+    const result = await requestDeck('/convert?editing=' + byId('editing').checked, body);
+    if (result.error) {
+      error.textContent = result.error;
+      state.textContent = '转换未完成，已保留所选文件。';
+      convert.textContent = '重新转换';
       return;
     }
-    url = URL.createObjectURL(await response.blob());
+    const {response, blob} = result;
+    url = URL.createObjectURL(blob);
     save.href = url;
     save.download = selected.name.replace(/\.pdf$/i, '.pptx');
     convert.hidden = true;
@@ -288,15 +377,13 @@ convert.onclick = async () => {
       ' 个文本框 · ' + header('Pictures') + ' 张非整页图片';
     summary.hidden = false;
     const route = header('Engine') === 'native' ? '原生提取' : '本地 OCR 与图文分离';
-    state.textContent = route + '完成。' + (flat
+    state.textContent = route + '完成，用时 ' + (wait.elapsed() || '不到 1') + ' 秒。' + (flat
       ? '第 ' + flat.split(',').join('、') + ' 页未拆出独立图片。'
       : '') + '请核对文字、图块边缘和背景。';
     save.focus();
     converted.open(response);
-  } catch {
-    state.textContent = '连接中断';
-    error.textContent = '请检查转换服务是否运行，然后重试。';
   } finally {
+    wait.stop();
     byId('editing').disabled = pick.disabled = convert.disabled = false;
   }
 };
@@ -318,10 +405,17 @@ byId('extended').onchange = fitPages.oninput = () => {
   fitStart.hidden = false;
 };
 fitPick.onclick = () => fitFile.click();
-fitFile.onchange = () => {
+fitFile.onchange = async () => {
   const file = fitFile.files[0];
   fitFile.value = '';
   if (!file || fitStart.disabled) return;
+  byId('extended').disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
+  const issue = await checkFile(file, 'PPTX', 80);
+  byId('extended').disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
+  if (issue) {
+    fitError.textContent = issue + (fitSelected ? ' 当前文件未更换。' : '');
+    return;
+  }
   fitted.reset();
   if (fitSave.hasAttribute('href')) {
     URL.revokeObjectURL(fitSave.href);
@@ -330,12 +424,9 @@ fitFile.onchange = () => {
   fitSelected = null;
   fitSave.hidden = fitStart.hidden = true;
   fitError.textContent = fitStatus.textContent = '';
-  if (!/\.pptx$/i.test(file.name) || !file.size || file.size > 80*1024*1024) {
-    fitError.textContent = '请选择一个非空 PPTX 文件，大小不超过 80 MB。';
-    return;
-  }
   fitSelected = file;
   fitStatus.textContent = file.name;
+  fitStart.textContent = '辅助修复排版';
   fitStart.hidden = false;
   if (fitPages.value.trim()) fitStart.focus();
   else fitPages.focus();
@@ -355,17 +446,19 @@ fitStart.onclick = async () => {
   byId("extended").disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
   fitError.textContent = '';
   fitStatus.textContent = '正在检查文本框并调整字号…';
+  const wait = waiting(byId('fit-wait'));
   try {
-    const response = await fetch('/fit', {method:'POST', body});
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
+    const result = await requestDeck('/fit', body);
+    if (result.error) {
       fitStatus.textContent = fitSelected.name;
-      fitError.textContent = typeof data.detail === 'string' ? data.detail : '调整失败，请检查文件后重试。';
+      fitError.textContent = result.error;
+      fitStart.textContent = '重新修复';
       return;
     }
+    const {response, blob} = result;
     const count = response.headers.get('X-Fitted');
     const pages = response.headers.get('X-Review');
-    fitSave.href = URL.createObjectURL(await response.blob());
+    fitSave.href = URL.createObjectURL(blob);
     fitSave.download = fitSelected.name.replace(/\.pptx$/i, '-排版调整.pptx');
     fitStatus.textContent = (count === null ? '处理完成。' : '已调整 ' + count + ' 个文本框。') +
       (pages ? '请人工检查第 ' + pages.split(',').join('、') + ' 页。' : '请核对修改过的页面。');
@@ -373,10 +466,8 @@ fitStart.onclick = async () => {
     fitSave.hidden = false;
     fitSave.focus();
     fitted.open(response, Number(requested.split(',')[0]));
-  } catch {
-    fitStatus.textContent = fitSelected.name;
-    fitError.textContent = '连接中断，请检查服务后重试。';
   } finally {
+    wait.stop();
     byId("extended").disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
   }
 };
