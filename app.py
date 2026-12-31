@@ -14,9 +14,10 @@ from fastapi.responses import FileResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from title_fit import repair
+from edit_room import reserve
 from converter import ScanRequired, convert
 
-app = FastAPI(docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.0-rc.2", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
@@ -80,7 +81,7 @@ def object_summary(data: bytes) -> dict[str, str]:
 
 
 @app.post("/convert")
-def export(file: UploadFile):
+def export(file: UploadFile, editing: bool = False):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "文件超过 20 MB。")
@@ -92,6 +93,13 @@ def export(file: UploadFile):
             except ScanRequired:
                 output = segmented(data)
                 engine = "pdf2ppt"
+                if editing:
+                    deck = Presentation(BytesIO(output))
+                    for slide in deck.slides:
+                        reserve(slide, deck.slide_width, deck.slide_height)
+                    stream = BytesIO()
+                    deck.save(stream)
+                    output = stream.getvalue()
     except HTTPException:
         raise
     except ValueError as exc:
@@ -107,7 +115,7 @@ def export(file: UploadFile):
 
 
 @app.post("/fit")
-def fit_titles(file: UploadFile, pages: str = Form(...)):
+def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("title")):
     limit = 80 * 1024**2
     if not (file.filename or "").lower().endswith(".pptx"):
         raise HTTPException(422, "请选择 PPTX 文件。")
@@ -118,7 +126,7 @@ def fit_titles(file: UploadFile, pages: str = Form(...)):
         if len(data) > limit:
             raise HTTPException(413, "文件超过 80 MB。")
         try:
-            output, count, review = repair(data, [int(p) for p in pages.split(",")])
+            output, count, review = repair(data, [int(p) for p in pages.split(",")], scope)
         except Exception as exc:
             raise HTTPException(422, "请检查页码范围，使用未加密的拆页 PPTX 副本。") from exc
     return Response(

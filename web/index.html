@@ -74,14 +74,18 @@ summary{cursor:pointer;font-weight:600}
 </div>
 <div id="error" role="alert"></div>
 </div>
+<label hidden id="editing-label"><input id="editing" type="checkbox"> 为直接改字预留空间（扫描件试用）<br>
+居中框在可用空间内扩展。加长后请检查图片遮挡和换行。</label>
 <footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用）</footer>
 </section>
-<p id="legacy" hidden>当前转换服务尚未启用标题修复。<a href="http://127.0.0.1:8766/">打开 v0.4.0 本地测试版</a></p>
+<p id="legacy" hidden>体验直接改字和正文调整。<a href="http://127.0.0.1:8769/">打开 v0.4.0 RC2</a></p>
 <section hidden id="fit-panel" aria-labelledby="fit-heading">
-<h2 id="fit-heading">改字后标题越界了？</h2>
+<h2 id="fit-heading">改字后文字越界了？</h2>
 <p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 80 MB。<br>
-每页只调整一个标题，选择未组合、横排单行、至少 4 字的文本框中字号最大的一个，同字号优先选靠上的。<br>
+默认每页只调整一个标题，选择未组合、横排单行、至少 4 字的文本框中字号最大的一个，同字号优先选靠上的。<br>
 支持格式统一的微软雅黑和宋体，最小调整至 14 磅。请在下载后复核排版。</p>
+<label hidden id="scope-label"><input type="checkbox" id="extended"> 同时检查正文、组内文字、手动换行和倾斜标题（至少 4 字）<br>
+此选项也可能缩小本页未改过的文字，保留原换行。多行框可能向上扩展最多 12 磅。<br></label>
 <label for="fit-pages">需要调整的页码</label>
 <input id="fit-pages" type="text" placeholder="例如 2,31,43" required>
 <input id="fit-file" type="file" accept=".pptx" hidden>
@@ -103,7 +107,11 @@ fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
   if (schema.paths?.['/fit']?.post) {
     byId('fit-panel').hidden = false;
     byId('version').textContent = 'v0.4.0 · 本地测试版';
-  } else if (location.port === '8765') {
+  }
+  if (schema.paths?.['/convert']?.post?.parameters?.some(p => p.name === 'editing') && schema.info.version === '0.4.0-rc.2') {
+    byId('editing-label').hidden = byId('scope-label').hidden = false;
+    byId('version').textContent = 'v0.4.0 RC2 · 本地测试版';
+  } else {
     byId('legacy').hidden = false;
   }
 }).catch(() => { byId('version').textContent = '本地测试版 · 未确认标题修复服务'; });
@@ -144,11 +152,11 @@ zone.ondrop = event => {
 convert.onclick = async () => {
   const body = new FormData();
   body.append('file', selected);
-  pick.disabled = convert.disabled = true;
+  byId('editing').disabled = pick.disabled = convert.disabled = true;
   error.textContent = '';
   state.textContent = '正在提取图文并生成 PPTX，请保持页面打开…';
   try {
-    const response = await fetch('/convert', {method:'POST', body});
+    const response = await fetch('/convert?editing=' + byId('editing').checked, {method:'POST', body});
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       error.textContent = typeof data.detail === 'string' ? data.detail : '请检查文件是否有效，或稍后重试。';
@@ -175,14 +183,15 @@ convert.onclick = async () => {
     state.textContent = '连接中断';
     error.textContent = '请检查转换服务是否运行，然后重试。';
   } finally {
-    pick.disabled = convert.disabled = false;
+    byId('editing').disabled = pick.disabled = convert.disabled = false;
   }
 };
 const fitFile = byId('fit-file'), fitPick = byId('fit-pick'), fitStart = byId('fit-start');
 const fitSave = byId('fit-save'), fitStatus = byId('fit-status'), fitError = byId('fit-error');
 const fitPages = byId('fit-pages');
 let fitSelected;
-fitPages.oninput = () => {
+byId('editing').onchange = () => { if (selected) choose([selected]); };
+byId('extended').onchange = fitPages.oninput = () => {
   if (!fitSelected) return;
   if (!fitSave.hidden) {
     URL.revokeObjectURL(fitSave.href);
@@ -225,8 +234,9 @@ fitStart.onclick = async () => {
   }
   const body = new FormData();
   body.append('file', fitSelected);
+  if (byId('extended').checked) body.append('scope', 'all');
   body.append('pages', [...new Set(requested.split(','))].join(','));
-  fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
+  byId("extended").disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
   fitError.textContent = '';
   fitStatus.textContent = '正在检查文本框并调整字号…';
   try {
@@ -250,7 +260,7 @@ fitStart.onclick = async () => {
     fitStatus.textContent = fitSelected.name;
     fitError.textContent = '连接中断，请检查服务后重试。';
   } finally {
-    fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
+    byId("extended").disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
   }
 };
 </script>
