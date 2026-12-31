@@ -78,3 +78,20 @@ editppt 在四份文件的首页分别完成图像生成、对象重建和校验
 透明图层移开后的填充限定在已有透明遮罩的覆盖范围，采样时避开物体边缘和 OCR 框。鳄鱼目录页的硬色块有所减轻。残留的牙刷、发梢和小怪物边缘仍能看到。inspect_move.ps1 可在 PowerPoint 中生成移图前和移图后的截图，原文件不会保存改动。
 
 长标题自动缩放和换行在真实 PowerPoint 改字测试中仍溢出，因此本版保留旧文本框设置。测试的替换标题宽度约为文本框宽度的 2.38 倍。自动化测试 4 项通过，小鳄鱼第 11 页的本机网页上传返回 200 并生成 2 个图片对象及 3 个文本框。
+
+## v0.3.3 本地测试版
+
+中班 45 页与 v0.3.2 逐页比较，343 个文本框的文字保留，含独立图片页 43 → 45，独立图片 116 → 125。第 31、43 页可整体拖动 4 个对话框和 5 个任务条，单击组内文字继续编辑。卡片页渲染误差略增，全册 MAE 6.7436 → 6.7535。第 39 页用窄笔画掩膜保留台阶线，移走人物后仍有缺口。浅色角落补色减轻色带，不能恢复被遮挡的真实纹理。
+
+另单测冬天第 2 页，4 个目录牌连同文字成组。健康指南第 7 页保留窗台整景，装饰数字 0 不再被当作字母 O。未重跑全部 81 页。6 项自动测试通过。详见 examples/v033-final/REPORT.md、regression.csv 和 examples/v033-live/。示例目录只保留在本机。
+
+在 PowerPoint 中改长标题后，保存并关闭副本，再用下列工具生成新文件。页码选标题是首个文本框的页面，单页可用 -ShapeIndex 指定形状序号。仅适用水平统一字号文本，默认最小 12 pt。实测第 2、31、43 页从 0/3 到 3/3 四边不越界，第 31 页仍有词中换行。网页导出不会在以后打字时实时执行此工具。
+
+```powershell
+.\fit_titles033.ps1 -Deck .\edited.pptx -Output .\fixed.pptx -Pages 2,31,43
+.venv\Scripts\python -X utf8 -m unittest discover -v
+.venv\Scripts\python -X utf8 regression031.py --file 中班 --baseline examples/v032-verified --output examples/v033-recheck
+.venv\Scripts\python -X utf8 audit033.py v033-live
+```
+
+本地服务仅监听 127.0.0.1。更新 app.py 后需要在没有活动转换时重新启动 start.ps1，旧服务的响应头会漏算组合里的图片与文字。

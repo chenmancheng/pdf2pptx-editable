@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 from segmentation import regions_for, supplemental_regions
 from repair032 import repair_object_background
+from cards033 import find_repeated_cards, restore_paper
+from extras033 import find_label_panels
+from mosaic033 import repair_text_strokes, try_text_mask
 
 runtime = Path(__file__).resolve().parent / "vendor/rebuild/skills/image-to-editable-ppt/cli/editppt/runtime"
 sys.path.insert(0, str(runtime))
@@ -75,6 +78,7 @@ def render(source, pages, output):
             image = cv2.cvtColor(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3), cv2.COLOR_RGB2BGR)
             h, w = image.shape[:2]
             mask = np.zeros((h, w), np.uint8)
+            precision_strokes = np.zeros_like(mask)
             def bounds(item):
                 a,b,c,d = item["bbox_pt"]
                 return (max(0,int(a*w/page.rect.width)),max(0,int(b*h/page.rect.height)),
@@ -89,6 +93,9 @@ def render(source, pages, output):
                     continue
                 crop = image[y:b,x:r]
                 gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+                # Large pale round ornaments are frequently misread as a lone O.
+                if line["text"].strip() in ("O", "o") and b-y > .16*h and gray.min() > 170:
+                    continue
                 dark = np.median(gray)>125
                 color = np.median(crop[gray <= np.percentile(gray,6) if dark else gray >= np.percentile(gray,94)],axis=0)
                 blocked[y:b,x:r] = 255
@@ -119,9 +126,17 @@ def render(source, pages, output):
                     ink = cv2.dilate(cv2.inRange(gray,0,154),np.ones((9,9),np.uint8))
                     cv2.bitwise_or(mask[y:b,x:r],ink,dst=mask[y:b,x:r])
                 else:
-                    cv2.rectangle(mask,(x-2,y-2),(r+2,b+2),255,-1)
+                    ink = try_text_mask(gray, line["text"])
+                    if ink is None:
+                        cv2.rectangle(mask,(x-2,y-2),(r+2,b+2),255,-1)
+                    else:
+                        cv2.bitwise_or(mask[y:b,x:r], ink, dst=mask[y:b,x:r])
+                        cv2.bitwise_or(precision_strokes[y:b,x:r], ink,
+                                       dst=precision_strokes[y:b,x:r])
                 labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
             patches = []
+            cards = []
+            corners = []
             transparent_objects = np.zeros_like(mask)
             existing = [bounds(region) for region in model["image_regions"]]
             for x,y,r,b in regions_for(image, blocked, existing):
@@ -130,6 +145,8 @@ def render(source, pages, output):
                     continue
                 patches.append((picture(image[y:b,x:r]),position(x,y,r,b)))
                 area[:] = 255
+                if (x == 0 or r == w) and (y == 0 or b == h) and r-x < w*.35 and b-y < h*.45:
+                    corners.append((x,y,r,b))
             if not patches:
                 for (x, y, r, b), alpha in supplemental_regions(image, blocked):
                     area = mask[y:b, x:r]
@@ -147,15 +164,37 @@ def render(source, pages, output):
                 holes = cv2.resize(cv2.dilate(mask,np.ones((7,7),np.uint8)),(600,h//3))
                 fill = cv2.inpaint(small,holes,3,cv2.INPAINT_NS)
                 background = cv2.copyTo(cv2.resize(fill,(w,h)),mask,image.copy())
+                for rect in corners:
+                    restore_paper(image, background, rect, mask)
+                repair_text_strokes(image, background, precision_strokes)
                 if transparent_objects.any():
                     repair_object_background(image, background, transparent_objects, blocked)
             else:
                 background = image
+            if not patches:
+                cards = find_repeated_cards(image, blocked) or find_label_panels(image, blocked)
+                if cards:
+                    cleared = background.copy()
+                    card_mask = np.zeros_like(mask)
+                    for (x, y, r, b), alpha in cards:
+                        card = cv2.cvtColor(background[y:b, x:r], cv2.COLOR_BGR2BGRA)
+                        card[:, :, 3] = alpha
+                        patches.append((picture(card), position(x, y, r, b)))
+                        card_mask[y:b, x:r] |= alpha
+                    repair_object_background(background, cleared, card_mask, blocked & ~card_mask)
+                    for rect, alpha in cards:
+                        restore_paper(background, cleared, rect, card_mask | blocked, alpha)
+                    background = cleared
             slide.shapes.add_picture(picture(background),0,0,deck.slide_width,deck.slide_height)
-            for blob, box in patches:
-                slide.shapes.add_picture(blob,*box)
+            pictures = [slide.shapes.add_picture(blob,*box) for blob,box in patches]
+            members = [[] for _ in cards]
             for value,(x,y,r,b),color,angle in labels:
                 shape = slide.shapes.add_textbox(*position(x,y,r,b))
+                for i, ((left, top, right, bottom), alpha) in enumerate(cards):
+                    cx, cy = int((x+r)/2), int((y+b)/2)
+                    if left <= cx < right and top <= cy < bottom and alpha[cy-top,cx-left]:
+                        members[i].append(shape)
+                        break
                 shape.rotation = angle
                 frame = shape.text_frame
                 frame.auto_size = MSO_AUTO_SIZE.NONE
@@ -170,4 +209,7 @@ def render(source, pages, output):
                 run.font.name = "Microsoft YaHei"
                 run.font.size = Pt(max(1,min((b-y)*.78,(r-x)/units)*960/w))
                 run.font.color.rgb = color
+            for i, items in enumerate(members):
+                if items:
+                    slide.shapes.add_group_shape([pictures[i], *items])
     deck.save(output)

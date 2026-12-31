@@ -30,23 +30,24 @@ def convert(names, output):
             gc.collect()
 
 
-def read(folder, filename):
+def read(folder, filename, keys):
     with (folder / filename).open(encoding="utf-8-sig") as f:
         reader = csv.reader(f)
         next(reader)
         rows = {(name, int(n)): list(map(float, fields)) for name,n,*fields in reader}
-    if set(rows) != KEYS:
+    if not keys <= rows.keys():
         raise ValueError(f"Unexpected page set in {folder / filename}")
-    return rows
+    return {key: rows[key] for key in keys}
 
 
-def report(baseline, output):
+def report(baseline, output, names):
+    keys = {key for key in KEYS if key[0] in names}
     data = []
     for folder in (baseline, output):
-        metrics = read(folder, "compare.csv")
-        edges = read(folder, "edges.csv")
-        data.append({k: metrics[k] + edges[k] for k in KEYS})
-        print(folder, "MAE", sum(v[0] for v in metrics.values()) / len(KEYS),
+        metrics = read(folder, "compare.csv", keys)
+        edges = read(folder, "edges.csv", keys)
+        data.append({k: metrics[k] + edges[k] for k in keys})
+        print(folder, "MAE", sum(v[0] for v in metrics.values()) / len(keys),
               "texts", sum(v[1] for v in metrics.values()),
               "pictures", sum(v[2] for v in metrics.values()),
               "picture pages", sum(v[2]>0 for v in metrics.values()),
@@ -56,7 +57,7 @@ def report(baseline, output):
         fields = ["MAE", "文本框", "非整页图", "底图", "保留强边缘", "原稿强边缘"]
         writer.writerow(["文件","页码"] + [v+s for v in ("旧","新") for s in fields]
                         + ["MAE变化","文本框变化","独立图变化","保留强边缘变化"])
-        for key in sorted(KEYS):
+        for key in sorted(keys):
             a,b = [d[key] for d in data]
             writer.writerow([*key,*a,*b,*[round(b[j]-a[j],4) for j in (0,1,2,4)]])
 
@@ -65,7 +66,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=["full","convert","audit","report"], default="full")
     parser.add_argument("--file", choices=NAMES, action="append",
-                        help="Convert selected files. Audit still requires all four.")
+                        help="Restrict the regression report to selected files.")
     parser.add_argument("--baseline", type=Path, default=BASE)
     parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
@@ -79,4 +80,4 @@ if __name__ == "__main__":
         for script in ("compare.py", "residuals.py"):
             subprocess.run([sys.executable, "-X", "utf8", script, str(args.output)], check=True)
     if stage != "convert":
-        report(args.baseline, args.output)
+        report(args.baseline, args.output, args.file or NAMES)

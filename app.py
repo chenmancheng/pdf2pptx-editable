@@ -50,13 +50,21 @@ def segmented(data: bytes) -> bytes:
         return target.read_bytes()
 
 
+def leaf_shapes(shapes):
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from leaf_shapes(shape.shapes)
+        else:
+            yield shape
+
+
 def object_summary(data: bytes) -> dict[str, str]:
     deck = Presentation(BytesIO(data))
     text = pictures = 0
     flat = []
     for index, slide in enumerate(deck.slides, 1):
         count = 0
-        for obj in slide.shapes:
+        for obj in leaf_shapes(slide.shapes):
             if obj.has_text_frame and obj.text.strip():
                 text += 1
             if obj.shape_type == MSO_SHAPE_TYPE.PICTURE and (
