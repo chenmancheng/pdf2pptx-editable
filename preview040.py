@@ -72,6 +72,18 @@ def _draw_text(canvas, obj, box, sx, sy, warnings):
                 length += advance
                 line_height = max(line_height, 1.2 * size)
             lines.append((para.alignment, pieces, length, line_height or 18 * 12700 * sy))
+    if (frame._txBody.bodyPr.get("vert") == "eaVert" and not obj.rotation
+            and len(lines) == 1 and len(lines[0][1]) == 1):
+        text, face, color, _ = lines[0][1][0]
+        if text:
+            step = (bottom - top) / len(text)
+            if min(step, right - left) + 2 < face.size:
+                warnings.add("竖排文字可能超出文本框，请检查字号。")
+            draw = ImageDraw.Draw(canvas)
+            for i, char in enumerate(text):
+                draw.text((x + (left + right) / 2, y + top + (i + .5) * step),
+                          char, font=face, fill=color, anchor="mm")
+        return
     total = sum(line[3] for line in lines)
     widest = max(line[2] for line in lines)
     if widest > right - left + 2 or total > bottom - top + 2:

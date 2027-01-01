@@ -12,7 +12,10 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import sys
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Timer
+from concurrent.futures import ThreadPoolExecutor
+from secrets import token_urlsafe, compare_digest
+import base64
 
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -23,7 +26,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.3", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.4", docs_url=None, redoc_url=None)
 hosts = ["localhost", "127.0.0.1"]
 public_host = os.getenv("PILOT_HOST", "").lower()
 if public_host:
@@ -41,6 +44,11 @@ previews = PreviewStore()
 
 @app.middleware("http")
 async def local_requests(request, call_next):
+    if request.url.hostname == public_host or os.getenv("PILOT_PASSWORD"):
+        password = os.getenv("PILOT_PASSWORD", "")
+        expected = "Basic " + base64.b64encode(("pilot:" + password).encode()).decode()
+        if not password or not compare_digest(request.headers.get("authorization", "").encode(), expected.encode()):
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Pilot"'})
     # Browser forms can send a multipart upload without a CORS preflight.
     if request.method == "POST":
         origin = request.headers.get("origin")
@@ -50,10 +58,11 @@ async def local_requests(request, call_next):
         length = request.headers.get("content-length", "")
         if limit and length.isdecimal() and (len(length) > 12 or int(length) > limit + 65536):
             return JSONResponse({"detail": f"文件超过 {limit // 1024**2} MB。"}, status_code=413)
-        if limit and conversion_lock.locked():
+        if limit and request.url.path != "/jobs" and conversion_lock.locked():
             return JSONResponse({"detail": "正在处理其他文件，请稍后重试。"},
                                 status_code=503, headers={"Retry-After": "5"})
     response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -93,7 +102,7 @@ def conversion_slot():
         conversion_lock.release()
 
 
-def segmented(data: bytes, editing=False) -> bytes:
+def segmented(data: bytes, editing=False, progress=None) -> bytes:
     root = Path(__file__).resolve().parent
     with TemporaryDirectory(prefix="slides-") as tmp:
         source = Path(tmp) / "input.pdf"
@@ -105,7 +114,7 @@ def segmented(data: bytes, editing=False) -> bytes:
                 command.append("--editing")
             result = subprocess.run(
                 command,
-                cwd=tmp, timeout=600, capture_output=True,
+                env=dict(os.environ, PILOT_COMPACT="1", PILOT_PROGRESS=progress or ""), cwd=tmp, timeout=600, capture_output=True,
             )
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "识别超过 10 分钟，请拆分文件后重试。") from exc
@@ -152,7 +161,7 @@ def export(file: UploadFile, editing: bool = False):
         raise HTTPException(413, "文件超过 20 MB。")
     return build_deck(data, editing)
 
-def build_deck(data, editing):
+def build_deck(data, editing, progress=None):
     started = monotonic()
     try:
         with conversion_slot():
@@ -160,7 +169,7 @@ def build_deck(data, editing):
                 output = convert(data, editing=editing)
                 engine = "native"
             except ScanRequired:
-                output = segmented(data, editing)
+                output = segmented(data, editing, progress)
                 engine = "pdf2ppt"
             summary = object_summary(output)
     except HTTPException:
@@ -204,27 +213,39 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
     )
 
 
-from threading import Thread, Timer
-from secrets import token_urlsafe
 
+pool = ThreadPoolExecutor(max_workers=1)
 jobs = {}
-worker = Lock()
+job_lock = Lock()
+stats = dict(completed=0, failed=0, helpful=0, issues=0, downloads=0)
+
+
+def expire(key):
+    with job_lock:
+        jobs.pop(key, None)
 
 
 def run_job(key, data, editing):
+    with job_lock:
+        job = jobs[key]
+        job["state"] = "running"
     try:
-        result = build_deck(data, editing)
-        jobs[key] = result
+        with TemporaryDirectory() as tmp:
+            progress = Path(tmp) / "progress"
+            job["progress"] = progress
+            result = build_deck(data, editing, str(progress))
     except HTTPException as exc:
-        jobs[key] = (exc.status_code, exc.detail)
+        result = (exc.status_code, exc.detail)
     except Exception:
         logger.exception("Job failed")
-        jobs[key] = (500, "转换失败，请稍后重试。")
-    finally:
-        worker.release()
-        timer = Timer(600, jobs.pop, args=(key, None))
-        timer.daemon = True
-        timer.start()
+        result = (500, "转换失败，请稍后重试。")
+    with job_lock:
+        job.update(state="done", result=result)
+        stats["failed" if isinstance(result, tuple) else "completed"] += 1
+        logging.getLogger("uvicorn.error").info("Pilot totals %s", stats)
+    timer = Timer(600, expire, args=(key,))
+    timer.daemon = True
+    timer.start()
 
 
 @app.post("/jobs", status_code=202)
@@ -232,26 +253,54 @@ def submit(file: UploadFile, editing: bool = False):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "文件超过 20 MB。")
-    if not worker.acquire(False):
-        raise HTTPException(503, "正在处理其他文件，请稍后重试。")
     key = token_urlsafe(24)
-    if len(jobs) >= 6:
-        jobs.pop(next(iter(jobs)), None)
-    jobs[key] = None
-    try:
-        Thread(target=run_job, args=(key, data, editing), daemon=True).start()
-    except Exception:
-        jobs.pop(key, None)
-        worker.release()
-        raise
+    with job_lock:
+        if sum(j["state"] != "done" for j in jobs.values()) >= 4:
+            raise HTTPException(429, "队列已满，请稍后重试。")
+        if len(jobs) >= 10:
+            del jobs[next(k for k,j in jobs.items() if j["state"] == "done")]
+        jobs[key] = dict(state="queued")
+        pool.submit(run_job, key, data, editing)
     return {"id": key}
 
 
 @app.get("/jobs/{key}")
 def poll(key: str, download: bool = False):
-    result = jobs.get(key, (410, "任务已过期，请重新转换。"))
-    if isinstance(result, tuple):
-        raise HTTPException(*result)
-    if download and result is not None:
-        return result
-    return JSONResponse({"ready": result is not None}, headers={"Cache-Control":"no-store"})
+    headers = {"Cache-Control": "no-store"}
+    with job_lock:
+        job = jobs.get(key)
+        if not job:
+            raise HTTPException(410, "任务已过期，请重新转换。")
+        result = job.get("result")
+        if isinstance(result, tuple):
+            raise HTTPException(*result)
+        if result is not None:
+            if download:
+                stats["downloads"] += 1
+                logging.getLogger("uvicorn.error").info("Pilot totals %s", stats)
+                return result
+            headers.update({k:v for k,v in result.headers.items() if k.startswith("x-")})
+            return JSONResponse({"ready": True, "bytes":len(result.body)}, headers=headers)
+        ahead = sum(j["state"] != "done" for j in list(jobs.values())[:list(jobs).index(key)])
+        payload = dict(ready=False, stage=job["state"], ahead=ahead)
+        path = job.get("progress")
+    if path:
+        try:
+            stage, page, total = path.read_text().split()
+            payload.update(stage=stage, page=int(page), total=int(total))
+        except (OSError, ValueError):
+            pass
+    return JSONResponse(payload, headers=headers)
+
+
+@app.post("/jobs/{key}/feedback")
+def feedback(key: str, helpful: bool):
+    with job_lock:
+        job = jobs.get(key)
+        if not job or not isinstance(job.get("result"), Response):
+            raise HTTPException(410, "任务不可用")
+        if not job.get("rated"):
+            stats["helpful" if helpful else "issues"] += 1
+            job["rated"] = True
+            logging.getLogger("uvicorn.error").info("Pilot totals %s", stats)
+    return {"ok": True}

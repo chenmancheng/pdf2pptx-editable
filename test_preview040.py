@@ -56,3 +56,20 @@ class PreviewTests(unittest.TestCase):
         for invalid in (-1, 0, 4):
             with self.assertRaises(ValueError):
                 deck.render(invalid)
+
+    def test_vertical_characters_stay_in_column(self):
+        deck = Presentation()
+        deck.slide_width, deck.slide_height = Pt(640), Pt(360)
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        box = slide.shapes.add_textbox(Pt(100), Pt(50), Pt(40), Pt(120))
+        frame = box.text_frame
+        frame._txBody.bodyPr.set("vert", "eaVert")
+        run = frame.paragraphs[0].add_run()
+        run.text = "ABCD"
+        run.font.size = Pt(16)
+        buf = BytesIO()
+        deck.save(buf)
+        png, _ = preview(buf.getvalue(), 1)
+        image = Image.open(BytesIO(png)).convert("L")
+        for top in (100, 160, 220, 280):
+            self.assertLess(image.crop((200, top, 280, top+60)).getextrema()[0], 180)

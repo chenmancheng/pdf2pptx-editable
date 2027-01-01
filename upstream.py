@@ -57,6 +57,8 @@ def convert(source: Path, output: Path, editing=False) -> None:
             from app.convert.pdf_parser import parse_pdf_to_ir
             pages = parse_pdf_to_ir(source.resolve(), artifacts)
         for index, page in enumerate(pages["pages"]):
+            from cloud_progress import report
+            report("ocr", index + 1, len(pages["pages"]))
             if not page["has_text_layer"]:
                 from ocr_local import scan_elements
                 text, regions = scan_elements(source.resolve(), index)

@@ -26,6 +26,18 @@ from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.dml.color import RGBColor
 
 
+def background_picture(image):
+    import os
+    if os.getenv("PILOT_COMPACT") != "1":
+        return picture(image)
+    from PIL import Image
+    stream = BytesIO()
+    Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)).save(
+        stream, "JPEG", quality=94, subsampling=0)
+    stream.seek(0)
+    return stream
+
+
 def picture(image):
     return BytesIO(cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 2])[1].tobytes())
 
@@ -75,7 +87,9 @@ def render(source, pages, output, editing=False):
     with pymupdf.open(source) as doc:
         deck.slide_width = Pt(960)
         deck.slide_height = Pt(960 * doc[0].rect.height / doc[0].rect.width)
-        for page, model in zip(doc, pages, strict=True):
+        from cloud_progress import report
+        for index, (page, model) in enumerate(zip(doc, pages, strict=True), 1):
+            report("render", index, len(doc))
             slide = deck.slides.add_slide(deck.slide_layouts[6])
             pix = page.get_pixmap(matrix=pymupdf.Matrix(1800/page.rect.width, 1800/page.rect.width))
             image = cv2.cvtColor(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3), cv2.COLOR_RGB2BGR)
@@ -252,7 +266,7 @@ def render(source, pages, output, editing=False):
                 if scene is not None:
                     background, rgba, (x, y, r, b) = scene
                     patches.append((picture(rgba), position(x, y, r, b)))
-            slide.shapes.add_picture(picture(background),0,0,deck.slide_width,deck.slide_height)
+            slide.shapes.add_picture(background_picture(background),0,0,deck.slide_width,deck.slide_height)
             pictures = [slide.shapes.add_picture(blob,*box) for blob,box in patches]
             members = [[] for _ in cards]
             for value,(x,y,r,b),color,angle in labels:
