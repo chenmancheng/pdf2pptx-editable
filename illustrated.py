@@ -4,7 +4,8 @@ import unicodedata
 import sys
 from pathlib import Path
 from segmentation import regions_for, supplemental_regions
-from repair032 import repair_object_background
+from repair032 import repair_object_background, cut_paper_object
+from scene041 import extract_scene_object
 from cards033 import find_repeated_cards, restore_paper
 from extras033 import find_label_panels
 from mosaic033 import repair_text_strokes, try_text_mask
@@ -137,13 +138,20 @@ def render(source, pages, output, editing=False):
             patches = []
             cards = []
             corners = []
+            bridges = []
             transparent_objects = np.zeros_like(mask)
             existing = [bounds(region) for region in model["image_regions"]]
             for x,y,r,b in regions_for(image, blocked, existing):
                 area = mask[y:b,x:r]
                 if not area.size or area.any():
                     continue
-                patches.append((picture(image[y:b,x:r]),position(x,y,r,b)))
+                cut = cut_paper_object(image, (x, y, r, b), mask, blocked)
+                pixels = image[y:b, x:r]
+                if cut is not None:
+                    pixels, repaired, (x, y, r, b) = cut
+                    area = mask[y:b, x:r]
+                    bridges.append((x, y, r, b, repaired))
+                patches.append((picture(pixels), position(x, y, r, b)))
                 area[:] = 255
                 if (x == 0 or r == w) and (y == 0 or b == h) and r-x < w*.35 and b-y < h*.45:
                     corners.append((x,y,r,b))
@@ -185,6 +193,13 @@ def render(source, pages, output, editing=False):
                     for rect, alpha in cards:
                         restore_paper(background, cleared, rect, card_mask | blocked, alpha)
                     background = cleared
+            for x, y, r, b, repaired in bridges:
+                background[y:b, x:r] = repaired
+            if not patches:
+                scene = extract_scene_object(background, blocked)
+                if scene is not None:
+                    background, rgba, (x, y, r, b) = scene
+                    patches.append((picture(rgba), position(x, y, r, b)))
             slide.shapes.add_picture(picture(background),0,0,deck.slide_width,deck.slide_height)
             pictures = [slide.shapes.add_picture(blob,*box) for blob,box in patches]
             members = [[] for _ in cards]

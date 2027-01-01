@@ -21,7 +21,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.0", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.1", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024

@@ -16,7 +16,7 @@ from release040 import ROOT, SOURCES
 from visual040 import compare
 
 
-def audit():
+def audit(ROOT=ROOT):
     with (ROOT/'conversion.csv').open(encoding='utf-8-sig') as f:
         conversions = list(csv.DictReader(f))
     rows = []

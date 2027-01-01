@@ -10,7 +10,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw 'Missing dependencies. Run .\.venv\Scripts\python.exe -m pip install -r requirements.txt in the project folder.'
     }
-    & $python -m uvicorn app:app --host 127.0.0.1 --port 8772 --no-access-log
+    & $python -m uvicorn app:app --host 127.0.0.1 --port 8773 --no-access-log
     if ($LASTEXITCODE -ne 0) {
         throw "Server stopped with exit code $LASTEXITCODE."
     }

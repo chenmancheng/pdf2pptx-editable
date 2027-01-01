@@ -1,4 +1,8 @@
 """Reserve room for direct edits on OCR slides while limiting glyph displacement."""
+from io import BytesIO
+
+from PIL import Image
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN, MSO_AUTO_SIZE
 from pptx.util import Pt
 
@@ -48,6 +52,7 @@ def reserve(slide, width, height):
             box.top -= pad
             box.height += 2 * pad
     _asymmetric(slide, boxes, width, height)
+    protect_titles(slide, width, height)
 
 
 def _asymmetric(slide, boxes, width, height):
@@ -108,3 +113,74 @@ def _asymmetric(slide, boxes, width, height):
                 frame.vertical_anchor = MSO_ANCHOR.BOTTOM
                 box.top = new_bottom - new_height
                 box.height = new_height
+
+
+def protect_titles(slide, width, height):
+    """Guard against neighbouring labels and painted borders on OCR headings."""
+    background = None
+    for box in slide.shapes:
+        if not box.has_text_frame or box.rotation or len(box.text.strip()) < 4:
+            continue
+        frame = box.text_frame
+        para = frame.paragraphs[0]
+        if len(frame.paragraphs) != 1 or len(para.runs) != 1:
+            continue
+        size = para.runs[0].font.size
+        if not size or size < Pt(22) or box.top > height * .35:
+            continue
+        left, right = box.left, box.left + box.width
+        free = left
+        gap = width - right
+        for other in slide.shapes:
+            if (other.shape_id == box.shape_id or other.top >= box.top + box.height
+                    or other.top + other.height <= box.top or other.width >= width * .95):
+                continue
+            if other.left >= right:
+                gap = min(gap, other.left - right)
+            elif other.left + other.width <= left:
+                free = min(free, left - other.left - other.width)
+            else:
+                free = 0
+        if (para.alignment == PP_ALIGN.CENTER and box.top < height * .2 and
+                left < width * .1 and box.width > width * .45 and gap < size * .3 and free >= size * .8):
+            box.left -= int(size * .4)
+            continue
+
+        wide = para.alignment == PP_ALIGN.LEFT and box.width > width * .75
+        compact = (para.alignment == PP_ALIGN.CENTER and size >= Pt(34) and
+                   .2 * height < box.top and box.height > size * 2 and free >= size)
+        if not (wide or compact):
+            continue
+        base = slide.shapes[0]
+        if base.shape_type != MSO_SHAPE_TYPE.PICTURE or base.width != width or base.height != height:
+            continue
+        if background is None:
+            with Image.open(BytesIO(base.image.blob)) as image:
+                background = image.convert("L").resize((960, round(960 * height / width)))
+        unit = width / 960
+        top = round(box.top / unit)
+        bottom = round((box.top + box.height) / unit)
+        strip = background.crop((0, top, 960, bottom)).resize((960, 1), Image.Resampling.BOX)
+        start = round((left + .72 * box.width) / unit)
+        edge = next((x * unit for x in range(start, round(right / unit))
+                     if strip.getpixel((x, 0)) < 190), None)
+        if not edge:
+            continue
+        if wide:
+            excess = right - edge + .4 * size
+            shift = min(excess, free * .5)
+            scale = (box.width - excess + shift) / box.width
+            if .9 <= scale <= 1:
+                box.left -= int(shift)
+                box.width = int(box.width * scale)
+                para.runs[0].font.size = int(size * scale)
+        elif compact:
+            # Preserve the title's right edge and let added text grow left.
+            anchor = min(edge - .4 * size, left + (box.width + len(box.text) * size) / 2)
+            available = anchor - left + free - .25 * size
+            desired = size * (len(box.text) * 1.5 + .85)
+            if desired * .9 <= available < desired and right - anchor > 0:
+                box.width = int(min(desired, available))
+                box.left = int(anchor - box.width)
+                para.alignment = PP_ALIGN.RIGHT
+                para.runs[0].font.size = int(size * box.width / desired)

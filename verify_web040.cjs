@@ -1,11 +1,11 @@
 // Run with Node and playwright-core (Edge). All POSTs are intercepted.
-// node verify_web040.cjs [http://127.0.0.1:8772/]
+// node verify_web040.cjs [http://127.0.0.1:8773/]
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require(require.resolve('playwright-core', {
   paths: [__dirname, path.join(__dirname, 'examples', 'rc3')]
 }));
-const base = process.argv[2] || 'http://127.0.0.1:8772/';
+const base = process.argv[2] || 'http://127.0.0.1:8773/';
 const zipped = Buffer.from('PK\x03\x04sample');
 const pdf = {name:'模拟测试.pdf', mimeType:'application/pdf', buffer:Buffer.from('%PDF-1.7')};
 const deck = {name:'副本.pptx', mimeType:'application/octet-stream', buffer:zipped};
@@ -55,7 +55,7 @@ async function test(browser, width) {
     ([id, expected]) => document.querySelector(id)?.textContent.includes(expected), [selector,text]);
   const fitsWidth = async () => assert.equal(await p.evaluate(() => document.documentElement.scrollWidth),width);
   await p.goto(base);
-  await waitText('#version','v0.4.0 · 本地版');
+  await waitText('#version','v0.4.1 · 本地版');
   await p.check('#editing');
   for (const [buffer, message] of [[Buffer.alloc(0),'文件为空'],[Buffer.from('oops'),'格式不符']]) {
     await p.setInputFiles('#file',{...pdf,buffer});
