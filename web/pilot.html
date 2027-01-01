@@ -109,10 +109,10 @@ input[type=checkbox]{accent-color:#4159de;width:17px;height:17px;vertical-align:
 </div>
 <label hidden id="editing-label"><input id="editing" type="checkbox"> <span id="editing-name">为直接改字预留空间（扫描件试用）</span><br>
 <span id="editing-note">部分标题会调整对齐、字号和位置。加长后请检查装饰图、标签和换行。</span></label>
-<footer>文件上传至内测主机处理，请勿上传敏感资料。<br>原生 PDF 直接提取 · 扫描件自动启用服务端 OCR（试用） · <a href="https://github.com/chenmancheng/pdf2pptx-editable/tree/v0.4.4">v0.4.4 源码</a></footer>
+<footer>文件上传至内测主机处理，请勿上传敏感资料。<br>原生 PDF 直接提取 · 扫描件自动启用服务端 OCR（试用） · <a href="https://github.com/chenmancheng/pdf2pptx-editable/tree/v0.4.5">v0.4.5 源码</a></footer>
 <div id="convert-preview" class="preview" hidden></div>
 </section>
-<p id="legacy" hidden><a href="/">打开新版拆页 v0.4.4</a></p>
+<p id="legacy" hidden><a href="/">打开新版拆页 v0.4.5</a></p>
 <section hidden id="fit-panel" aria-labelledby="fit-heading">
 <h2 id="fit-heading">改字后文字越界了？</h2>
 <p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 80 MB。<br>
@@ -135,7 +135,7 @@ input[type=checkbox]{accent-color:#4159de;width:17px;height:17px;vertical-align:
 </section>
 <template id="preview-ui">
 <strong>结果预览 · 本页质量提示</strong>
-<p>根据 PPTX 近似绘制，文件在服务端内存最多保留 10 分钟，空间不足时可能提前失效。请在 PowerPoint 或 WPS 中核对实际排版。</p>
+<p>根据 PPTX 近似绘制，任务提交后可在此标签页刷新或断线重连。完成后最多保留 10 分钟，容量不足时会提前清理。请在 PowerPoint 或 WPS 中核对实际排版。</p>
 <img hidden alt="">
 <form>
 <button type="button" class="prev">上一页</button>
@@ -160,14 +160,14 @@ fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
     byId('version').textContent = 'v0.4.0 · 云端内测版';
   }
   const version = schema.info?.version;
-  const release = version === '0.4.4' || version === '0.4.1' || version === '0.4.0';
+  const release = version === '0.4.5' || version === '0.4.1' || version === '0.4.0';
   if (release || version === '0.4.0-rc.3' || version === '0.4.0-rc.2') {
     byId('editing-label').hidden = byId('scope-label').hidden = false;
     byId('version').textContent = release ? 'v' + version + ' · 云端内测版' :
       'v' + version.replace('-rc.', ' RC') + ' · 云端内测版';
   }
-  byId('legacy').hidden = version === '0.4.4';
-  if (version === '0.4.4') {
+  byId('legacy').hidden = version === '0.4.5';
+  if (version === '0.4.5') {
     byId('editing-name').textContent = '保留图表底图并为改字预留空间（试用）';
     byId('editing-note').textContent = '复杂插图可能合成背景，部分照片可单独移动。长英文行仍可能越界，请下载后复核。';
   }
@@ -207,12 +207,20 @@ async function checkFile(file, type, limit) {
 }
 
 let pendingJob;
+const storageKey = 'slides-active-v1';
+function rememberJob(job) {
+  try {
+    if (job) sessionStorage.setItem(storageKey, JSON.stringify(job));
+    else sessionStorage.removeItem(storageKey);
+  } catch {}
+}
 async function backgroundDeck(path, body, signal) {
   if (!pendingJob || pendingJob.path !== path) {
     state.textContent = '正在上传 PDF，请保持页面打开。';
     const response = await fetch(path, {method:'POST', body, signal});
     if (!response.ok) return {response};
-    pendingJob = {path, id:(await response.json()).id};
+    pendingJob = {path, id:(await response.json()).id, name:selected.name};
+    rememberJob(pendingJob);
   }
   const endpoint = '/jobs/' + encodeURIComponent(pendingJob.id);
   let failures = 0;
@@ -222,7 +230,9 @@ async function backgroundDeck(path, body, signal) {
       const res = await fetch(endpoint, {signal, cache:'no-store'});
       if ([502,503,504,520,522,524].includes(res.status) && !res.headers.get('content-type')?.includes('json')) throw Error();
       if (!res.ok) {
+        if ([401,403,429,502,503,504].includes(res.status)) throw Error();
         pendingJob = null;
+        rememberJob(null);
         return {response:res};
       }
       const status = await res.json();
@@ -232,7 +242,7 @@ async function backgroundDeck(path, body, signal) {
       }
       failures = 0;
       const phase = {ocr:'识别文字',render:'生成幻灯片'}[status.stage];
-      state.textContent = phase ? phase+' · 第 '+status.page+' / '+status.total+' 页' :
+      state.textContent = phase ? (status.recovered ? '任务已恢复 · ' : '')+phase+' · 第 '+status.page+' / '+status.total+' 页' :
         status.ahead ? '排队中，前面还有 '+status.ahead+' 份文件' : '正在处理文档…';
     } catch (e) {
       if (signal.aborted || ++failures >= 5) throw e;
@@ -372,6 +382,7 @@ async function choose(files) {
   }
 
   converted.reset();
+  rememberJob(null);
   pendingJob = null;
   byId('rating').hidden = true; byId('thanks').textContent = '';
   selected = file;
@@ -396,9 +407,9 @@ zone.ondrop = event => {
   choose(event.dataTransfer.files);
 };
 convert.onclick = async () => {
-  if (!selected || convert.disabled) return;
+  if ((!selected && !pendingJob) || convert.disabled) return;
   const body = new FormData();
-  body.append('file', selected);
+  if (selected) body.append('file', selected);
   byId('editing').disabled = pick.disabled = convert.disabled = true;
   error.textContent = '';
   state.textContent = '正在转换，请保持页面打开。多页扫描件可能需要几分钟。';
@@ -425,7 +436,7 @@ convert.onclick = async () => {
         byId('thanks').textContent = sent.ok ? '谢谢反馈' : '反馈已过期';
       } catch { byId('thanks').textContent = '请重试'; }
     };
-    save.download = selected.name.replace(/\.pdf$/i, '.pptx');
+    save.download = title.textContent.replace(/\.pdf$/i, '.pptx');
     convert.hidden = true;
     save.hidden = false;
     const header = key => response.headers.get('X-' + key);
@@ -435,16 +446,35 @@ convert.onclick = async () => {
       ' 个文本框 · ' + header('Pictures') + ' 张非整页图片';
     summary.hidden = false;
     const route = header('Engine') === 'native' ? '原生提取' : '服务端 OCR 与图文分离';
-    state.textContent = route + '完成，用时 ' + (wait.elapsed() || '不到 1') + ' 秒。' + (flat
+    state.textContent = route + '完成，转换用时 ' + (Number(header('Elapsed-Ms'))/1000).toFixed(1) + ' 秒。' + (flat
       ? '第 ' + flat.split(',').join('、') + ' 页未拆出独立图片。'
       : '') + '请及时下载，结果最多保留 10 分钟。';
     save.focus();
     converted.open(response);
   } finally {
     wait.stop();
-    byId('editing').disabled = pick.disabled = convert.disabled = false;
+    byId('editing').disabled = !!pendingJob;
+    pick.disabled = convert.disabled = false;
+    if (!selected && !pendingJob && save.hidden) {
+      convert.hidden = true;
+      state.textContent = '请重新选择 PDF 文件。';
+    }
   }
 };
+try {
+  const saved = JSON.parse(sessionStorage.getItem(storageKey));
+  if (saved && /^[A-Za-z0-9_-]{32}$/.test(saved.id) && /^[/]jobs[?]editing=(true|false)$/.test(saved.path)) {
+    pendingJob = saved;
+    byId('editing').checked = saved.path.endsWith('true');
+    title.textContent = saved.name;
+    pick.textContent = '更换文件';
+    convert.hidden = false;
+    convert.click();
+  }
+} catch {}
+window.addEventListener('online', () => {
+  if (pendingJob && !convert.disabled) convert.click();
+});
 const fitFile = byId('fit-file'), fitPick = byId('fit-pick'), fitStart = byId('fit-start');
 const fitSave = byId('fit-save'), fitStatus = byId('fit-status'), fitError = byId('fit-error');
 const fitPages = byId('fit-pages');

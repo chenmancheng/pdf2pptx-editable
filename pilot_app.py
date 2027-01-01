@@ -1,6 +1,10 @@
 """Isolated pilot entry point with asynchronous conversion jobs."""
 import os
+import json
+from time import time
+import spool
 import re
+from urllib.parse import urlsplit
 from base64 import b64encode
 from contextlib import contextmanager
 from time import monotonic
@@ -26,13 +30,15 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.4", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.5", docs_url=None, redoc_url=None)
 hosts = ["localhost", "127.0.0.1"]
 public_host = os.getenv("PILOT_HOST", "").lower()
+TUNNEL_SUFFIXES = ("trycloudflare.com", "pinggy.net", "pinggy-free.link", "pinggy.link", "pinggy.io")
 if public_host:
-    if not re.fullmatch(r"[a-z0-9-]+\.trycloudflare\.com", public_host):
-        raise ValueError("PILOT_HOST must be a Quick Tunnel hostname")
     hosts.append(public_host)
+    if any(public_host == s or public_host.endswith("." + s) for s in TUNNEL_SUFFIXES):
+        # The provider may rotate the subdomain or base domain on reconnect.
+        hosts.extend("*." + s for s in TUNNEL_SUFFIXES)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
@@ -44,7 +50,7 @@ previews = PreviewStore()
 
 @app.middleware("http")
 async def local_requests(request, call_next):
-    if request.url.hostname == public_host or os.getenv("PILOT_PASSWORD"):
+    if public_host or os.getenv("PILOT_PASSWORD"):
         password = os.getenv("PILOT_PASSWORD", "")
         expected = "Basic " + base64.b64encode(("pilot:" + password).encode()).decode()
         if not password or not compare_digest(request.headers.get("authorization", "").encode(), expected.encode()):
@@ -52,7 +58,8 @@ async def local_requests(request, call_next):
     # Browser forms can send a multipart upload without a CORS preflight.
     if request.method == "POST":
         origin = request.headers.get("origin")
-        if origin and origin != ("https://" + request.url.hostname if request.url.hostname.endswith(".trycloudflare.com") else str(request.base_url).rstrip("/")):
+        hostname = (request.url.hostname or "").lower()
+        if origin and urlsplit(origin).hostname != hostname:
             return JSONResponse({"detail": "请从本机拆页页面提交文件。"}, status_code=403)
         limit = {"/jobs": MAX_BYTES, "/convert": MAX_BYTES, "/fit": 80 * 1024**2}.get(request.url.path)
         length = request.headers.get("content-length", "")
@@ -74,6 +81,13 @@ def slide_preview(key: str, page: int):
     with preview_lock:
         entry = previews.get(key)
         if entry is None:
+            with job_lock:
+                item = jobs.get(key, {})
+                if item.get("headers"):
+                    blob = spool.read(key)
+                    if blob:
+                        entry = (blob, int(item["headers"]["x-pages"]))
+        if entry is None:
             raise HTTPException(410, "预览已过期，请重新转换。", headers=headers)
         data, pages = entry
         if not 1 <= page <= pages:
@@ -89,7 +103,12 @@ def slide_preview(key: str, page: int):
 
 @app.get("/")
 def home():
-    return FileResponse(Path(__file__).parent / "web/pilot.html")
+    page = Path(__file__).parent / "web/pilot.html"
+    if os.getenv("PILOT_LOCAL") == "1":
+        html = page.read_text(encoding="utf8").replace("云端内测版", "本地版").replace(
+            "文件上传至内测主机处理", "文件在本机处理").replace("服务端 OCR", "本地 OCR")
+        return Response(html, media_type="text/html")
+    return FileResponse(page)
 
 
 @contextmanager
@@ -100,6 +119,10 @@ def conversion_slot():
         yield
     finally:
         conversion_lock.release()
+
+
+class RestartInterrupted(Exception):
+    """The process manager stopped the conversion subprocess."""
 
 
 def segmented(data: bytes, editing=False, progress=None) -> bytes:
@@ -118,6 +141,8 @@ def segmented(data: bytes, editing=False, progress=None) -> bytes:
             )
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "识别超过 10 分钟，请拆分文件后重试。") from exc
+        if progress and result.returncode == -15:
+            raise RestartInterrupted()
         if result.returncode == 2:
             raise HTTPException(422, "部分页面没有识别到文字，请移除空白页或使用更清晰的 PDF。")
         if result.returncode:
@@ -172,7 +197,7 @@ def build_deck(data, editing, progress=None):
                 output = segmented(data, editing, progress)
                 engine = "pdf2ppt"
             summary = object_summary(output)
-    except HTTPException:
+    except (HTTPException, RestartInterrupted):
         raise
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -184,7 +209,7 @@ def build_deck(data, editing, progress=None):
         headers={"Content-Disposition": "attachment; filename=slides.pptx",
                  "Cache-Control": "no-store", "X-Engine": engine, **summary,
                  "X-Elapsed-Ms": str(round((monotonic() - started) * 1000)),
-                 **previews.add(output, int(summary["X-Pages"]))},
+                 **(previews.add(output, int(summary["X-Pages"])) if not progress else {})},
     )
 
 
@@ -222,30 +247,66 @@ stats = dict(completed=0, failed=0, helpful=0, issues=0, downloads=0)
 
 def expire(key):
     with job_lock:
+        spool.remove(key)
         jobs.pop(key, None)
 
 
-def run_job(key, data, editing):
+def schedule_expiry(key, expires):
+    timer = Timer(max(0, expires-time()), expire, args=(key,))
+    timer.daemon = True
+    timer.start()
+
+
+@app.on_event("startup")
+def recover_jobs():
+    with job_lock:
+        for key, metadata, expires, size in spool.restore():
+            if metadata:
+                jobs[key] = dict(state="done", headers=json.loads(metadata), size=size)
+                schedule_expiry(key, expires)
+            else:
+                jobs[key] = dict(state="queued", recovered=True)
+                pool.submit(run_job, key)
+
+
+def run_job(key):
     with job_lock:
         job = jobs[key]
         job["state"] = "running"
     try:
+        data, editing, attempts = spool.begin(key)
+        if attempts > 3:
+            raise HTTPException(503, "多次恢复失败，请重新上传。")
         with TemporaryDirectory() as tmp:
             progress = Path(tmp) / "progress"
             job["progress"] = progress
             result = build_deck(data, editing, str(progress))
+    except RestartInterrupted:
+        # Let startup requeue the committed source. Do not mark it failed.
+        return
     except HTTPException as exc:
         result = (exc.status_code, exc.detail)
     except Exception:
         logger.exception("Job failed")
         result = (500, "转换失败，请稍后重试。")
+    expires = time() + spool.TTL
+    try:
+        if isinstance(result, tuple):
+            spool.remove(key)
+            update = dict(result=result)
+        else:
+            headers = dict(result.headers)
+            headers["x-preview-id"] = key
+            expires = spool.finish(key, result.body, headers)
+            update = dict(headers=headers, size=len(result.body))
+    except Exception:
+        logger.exception("Cannot save job")
+        update = dict(result=(500, "保存失败，请重试。"))
     with job_lock:
-        job.update(state="done", result=result)
-        stats["failed" if isinstance(result, tuple) else "completed"] += 1
+        job.update(state="done", **update)
+        stats["failed" if "result" in update else "completed"] += 1
         logging.getLogger("uvicorn.error").info("Pilot totals %s", stats)
-    timer = Timer(600, expire, args=(key,))
-    timer.daemon = True
-    timer.start()
+    schedule_expiry(key, expires)
 
 
 @app.post("/jobs", status_code=202)
@@ -258,9 +319,12 @@ def submit(file: UploadFile, editing: bool = False):
         if sum(j["state"] != "done" for j in jobs.values()) >= 4:
             raise HTTPException(429, "队列已满，请稍后重试。")
         if len(jobs) >= 10:
-            del jobs[next(k for k,j in jobs.items() if j["state"] == "done")]
+            old = next(k for k,j in jobs.items() if j["state"] == "done")
+            spool.remove(old)
+            del jobs[old]
+        spool.enqueue(key, data, editing)
         jobs[key] = dict(state="queued")
-        pool.submit(run_job, key, data, editing)
+        pool.submit(run_job, key)
     return {"id": key}
 
 
@@ -274,15 +338,18 @@ def poll(key: str, download: bool = False):
         result = job.get("result")
         if isinstance(result, tuple):
             raise HTTPException(*result)
-        if result is not None:
+        if job.get("headers"):
             if download:
+                data = spool.read(key)
+                if not data:
+                    raise HTTPException(410, "任务已过期，请重新转换。")
                 stats["downloads"] += 1
                 logging.getLogger("uvicorn.error").info("Pilot totals %s", stats)
-                return result
-            headers.update({k:v for k,v in result.headers.items() if k.startswith("x-")})
-            return JSONResponse({"ready": True, "bytes":len(result.body)}, headers=headers)
+                return Response(data, headers=job["headers"])
+            headers.update({k:v for k,v in job["headers"].items() if k.startswith("x-")})
+            return JSONResponse({"ready": True, "bytes":job["size"]}, headers=headers)
         ahead = sum(j["state"] != "done" for j in list(jobs.values())[:list(jobs).index(key)])
-        payload = dict(ready=False, stage=job["state"], ahead=ahead)
+        payload = dict(ready=False, stage=job["state"], ahead=ahead, recovered=job.get("recovered",False))
         path = job.get("progress")
     if path:
         try:
@@ -297,7 +364,7 @@ def poll(key: str, download: bool = False):
 def feedback(key: str, helpful: bool):
     with job_lock:
         job = jobs.get(key)
-        if not job or not isinstance(job.get("result"), Response):
+        if not job or not job.get("headers"):
             raise HTTPException(410, "任务不可用")
         if not job.get("rated"):
             stats["helpful" if helpful else "issues"] += 1

@@ -12,7 +12,7 @@ from rapidocr_onnxruntime.utils.infer_engine import ONNXRuntimeError
 
 @lru_cache(maxsize=1)
 def _reader():
-    return RapidOCR(intra_op_num_threads=3, inter_op_num_threads=1)
+    return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
 
 
 def _recognize(rgb):

@@ -55,10 +55,17 @@ def _draw_text(canvas, obj, box, sx, sy, warnings):
     for para in frame.paragraphs:
         # python-pptx stores explicit soft breaks outside the runs.
         runs = para.runs
-        if "\v" in para.text and runs:
-            fragments = [[(part, runs[0].font)] for part in para.text.split("\v")]
-        else:
-            fragments = [[(r.text, r.font) for r in runs]]
+        # RAQM expects one line at a time, even for line breaks inside a run.
+        spans = [(para.text, runs[0].font)] if "\v" in para.text and runs else [
+            (r.text, r.font) for r in runs]
+        fragments = [[]]
+        for value, font in spans:
+            normalized = value.replace("\r\n", "\n").replace("\r", "\n").replace("\v", "\n")
+            for index, part in enumerate(normalized.split("\n")):
+                if index:
+                    fragments.append([])
+                if part:
+                    fragments[-1].append((part, font))
         for fragment in fragments:
             pieces, length, line_height = [], 0, 0
             for text, fmt in fragment:

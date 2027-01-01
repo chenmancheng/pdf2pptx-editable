@@ -1,13 +1,17 @@
 [Unit]
-Description=PDF to PPTX v0.4.4 private pilot
+Description=PDF to PPTX v0.4.5 private pilot
 After=network.target
 
 [Service]
 User=pdfpilot
 Group=pdfpilot
-WorkingDirectory=/opt/pdfpilot/v044
-ExecStart=/opt/pdfpilot/v044/.venv/bin/python -m uvicorn pilot_app:app --host 127.0.0.1 --port 8775 --no-access-log
+WorkingDirectory=/opt/pdfpilot/v045
+ExecStart=/opt/pdfpilot/v045/.venv/bin/python -m uvicorn pilot_app:app --host 127.0.0.1 --port 8775 --no-access-log
 Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+StateDirectory=pdfpilot
+StateDirectoryMode=0700
+Environment=PILOT_STATE=/var/lib/pdfpilot
+UMask=0077
 PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=strict
