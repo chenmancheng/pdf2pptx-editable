@@ -55,7 +55,7 @@ async function test(browser, width) {
     ([id, expected]) => document.querySelector(id)?.textContent.includes(expected), [selector,text]);
   const fitsWidth = async () => assert.equal(await p.evaluate(() => document.documentElement.scrollWidth),width);
   await p.goto(base);
-  await waitText('#version','v0.4.8 · 本地版');
+  await waitText('#version','v0.4.9 · 本地版');
   await p.check('#editing');
   for (const [buffer, message] of [[Buffer.alloc(0),'文件为空'],[Buffer.from('oops'),'格式不符']]) {
     await p.setInputFiles('#file',{...pdf,buffer});

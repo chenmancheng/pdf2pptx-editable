@@ -10,7 +10,7 @@ from scene041 import extract_scene_object
 from erase_edges import decoration, nested_repeat, recover, linked_labels
 from cards033 import find_repeated_cards, restore_paper
 from extras033 import find_label_panels
-from mosaic033 import repair_text_strokes, try_text_mask
+from mosaic033 import repair_text_strokes, try_text_mask, clean_halos
 
 runtime = Path(__file__).resolve().parent / "vendor/rebuild/skills/image-to-editable-ppt/cli/editppt/runtime"
 sys.path.insert(0, str(runtime))
@@ -209,6 +209,7 @@ def render(source, pages, output, editing=False):
                         cv2.bitwise_or(precision_strokes[y:b,x:r], ink,
                                        dst=precision_strokes[y:b,x:r])
                 labels.append((value,box,RGBColor(*map(int,color[::-1])),angle))
+            text_mask = mask.copy()
             patches = []
             cards = []
             corners = []
@@ -290,7 +291,10 @@ def render(source, pages, output, editing=False):
                 if scene is not None:
                     background, rgba, (x, y, r, b) = scene
                     patches.append((picture(detail_layer(source_pixels, image, rgba, x, y)), position(x, y, r, b)))
-            slide.shapes.add_picture(picture(detail_layer(source_pixels, image, background)),0,0,deck.slide_width,deck.slide_height)
+            output_bg = detail_layer(source_pixels, image, background)
+            horizontal = [box for _, box, _, angle in labels if not angle and box not in columns]
+            clean_halos(output_bg, text_mask, horizontal)
+            slide.shapes.add_picture(picture(output_bg), 0, 0, deck.slide_width, deck.slide_height)
             pictures = [slide.shapes.add_picture(blob,*box) for blob,box in patches]
             members = [[] for _ in cards]
             for value,(x,y,r,b),color,angle in labels:

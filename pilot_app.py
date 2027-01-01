@@ -30,7 +30,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.8", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.9", docs_url=None, redoc_url=None)
 hosts = ["localhost", "127.0.0.1"]
 public_host = os.getenv("PILOT_HOST", "").lower()
 TUNNEL_SUFFIXES = ("trycloudflare.com", "pinggy.net", "pinggy-free.link", "pinggy.link", "pinggy.io")
