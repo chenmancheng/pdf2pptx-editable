@@ -141,7 +141,14 @@ class PreviewDeck:
             raise ValueError("页码超出范围。")
         slide = self.deck.slides[page - 1]
         width, height = self.deck.slide_width, self.deck.slide_height
-        scale = 1280 / max(width, height)
+        edge = 1280
+        if len(slide.shapes):
+            first = slide.shapes[0]
+            if (first.shape_type == MSO_SHAPE_TYPE.PICTURE
+                    and first.width >= width * .95 and first.height >= height * .95):
+                with Image.open(BytesIO(first.image.blob)) as original:
+                    edge = max(edge, min(2048, max(original.size)))
+        scale = edge / max(width, height)
         canvas = Image.new("RGB", (max(1, round(width * scale)), max(1, round(height * scale))), "white")
         warnings = set()
         pictures = texts = pixels = characters = 0

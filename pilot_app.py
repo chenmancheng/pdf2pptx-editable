@@ -30,7 +30,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.7", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.8", docs_url=None, redoc_url=None)
 hosts = ["localhost", "127.0.0.1"]
 public_host = os.getenv("PILOT_HOST", "").lower()
 TUNNEL_SUFFIXES = ("trycloudflare.com", "pinggy.net", "pinggy-free.link", "pinggy.link", "pinggy.io")
@@ -61,7 +61,7 @@ async def local_requests(request, call_next):
         hostname = (request.url.hostname or "").lower()
         if origin and urlsplit(origin).hostname != hostname:
             return JSONResponse({"detail": "请从本机拆页页面提交文件。"}, status_code=403)
-        limit = {"/jobs": MAX_BYTES, "/convert": MAX_BYTES, "/fit": 80 * 1024**2}.get(request.url.path)
+        limit = {"/jobs": MAX_BYTES, "/convert": MAX_BYTES, "/fit": MAX_BYTES}.get(request.url.path)
         length = request.headers.get("content-length", "")
         if limit and length.isdecimal() and (len(length) > 12 or int(length) > limit + 65536):
             return JSONResponse({"detail": f"文件超过 {limit // 1024**2} MB。"}, status_code=413)
@@ -137,7 +137,7 @@ def segmented(data: bytes, editing=False, progress=None) -> bytes:
                 command.append("--editing")
             result = subprocess.run(
                 command,
-                env=dict(os.environ, PILOT_COMPACT="1", PILOT_PROGRESS=progress or ""), cwd=tmp, timeout=600, capture_output=True,
+                env=dict(os.environ, PILOT_PROGRESS=progress or ""), cwd=tmp, timeout=600, capture_output=True,
             )
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "识别超过 10 分钟，请拆分文件后重试。") from exc
@@ -215,7 +215,7 @@ def build_deck(data, editing, progress=None):
 
 @app.post("/fit")
 def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("title")):
-    limit = 80 * 1024**2
+    limit = MAX_BYTES
     if not (file.filename or "").lower().endswith(".pptx"):
         raise HTTPException(422, "请选择 PPTX 文件。")
     if len(pages) > 2048 or not all(p.isdecimal() for p in pages.split(",")):
@@ -223,7 +223,7 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
     with conversion_slot():
         data = file.file.read(limit + 1)
         if len(data) > limit:
-            raise HTTPException(413, "文件超过 80 MB。")
+            raise HTTPException(413, "文件超过 100 MB。")
         try:
             output, count, review = repair(data, [int(p) for p in pages.split(",")], scope)
             page_count = len(Presentation(BytesIO(output)).slides)

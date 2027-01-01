@@ -32,9 +32,10 @@ class NativeTests(unittest.TestCase):
         self.assertGreater(new.shapes[2].width,old.shapes[1].width)
         self.assertEqual(new.shapes[1].shape_type,MSO_SHAPE_TYPE.PICTURE)
         bg = Image.open(BytesIO(new.shapes[0].image.blob))
-        self.assertEqual(bg.crop((0,0,600,235)).getextrema()[0],(255,255))
-        self.assertLess(bg.getpixel((100,300))[0],10)
-        self.assertEqual(bg.getpixel((250,800)),(255,255,255))
+        self.assertEqual(bg.size, (2400, 1600))
+        self.assertEqual(bg.crop((0,0,800,313)).getextrema()[0],(255,255))
+        self.assertLess(bg.getpixel((132,400))[0],10)
+        self.assertEqual(bg.getpixel((332,1068)),(255,255,255))
 
     def test_compact_processing_requires_full_scan_and_opt_in(self):
         with TemporaryDirectory() as folder, pymupdf.open() as doc:

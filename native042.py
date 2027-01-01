@@ -16,7 +16,7 @@ def layers(page, blocks):
         copy.apply_redactions(images=0, graphics=0)
         if copy.get_text().strip():
             return None
-        scale = min(3, 1920 / max(copy.rect.width, copy.rect.height))
+        scale = min(4, 3200 / max(copy.rect.width, copy.rect.height))
         matrix = pymupdf.Matrix(scale, scale)
         movable = []
         if len(images) <= 80:

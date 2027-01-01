@@ -21,7 +21,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.7", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.8", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 100 * 1024 * 1024
@@ -38,7 +38,7 @@ async def local_requests(request, call_next):
         origin = request.headers.get("origin")
         if origin and origin != str(request.base_url).rstrip("/"):
             return JSONResponse({"detail": "请从本机拆页页面提交文件。"}, status_code=403)
-        limit = {"/convert": MAX_BYTES, "/fit": 80 * 1024**2}.get(request.url.path)
+        limit = {"/convert": MAX_BYTES, "/fit": MAX_BYTES}.get(request.url.path)
         length = request.headers.get("content-length", "")
         if limit and length.isdecimal() and (len(length) > 12 or int(length) > limit + 65536):
             return JSONResponse({"detail": f"文件超过 {limit // 1024**2} MB。"}, status_code=413)
@@ -170,7 +170,7 @@ def export(file: UploadFile, editing: bool = False):
 
 @app.post("/fit")
 def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("title")):
-    limit = 80 * 1024**2
+    limit = MAX_BYTES
     if not (file.filename or "").lower().endswith(".pptx"):
         raise HTTPException(422, "请选择 PPTX 文件。")
     if len(pages) > 2048 or not all(p.isdecimal() for p in pages.split(",")):
@@ -178,7 +178,7 @@ def fit_titles(file: UploadFile, pages: str = Form(...), scope: str = Form("titl
     with conversion_slot():
         data = file.file.read(limit + 1)
         if len(data) > limit:
-            raise HTTPException(413, "文件超过 80 MB。")
+            raise HTTPException(413, "文件超过 100 MB。")
         try:
             output, count, review = repair(data, [int(p) for p in pages.split(",")], scope)
             page_count = len(Presentation(BytesIO(output)).slides)

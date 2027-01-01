@@ -72,9 +72,12 @@ def convert(source: Path, output: Path, editing=False) -> None:
             from illustrated import render
             return render(source, pages["pages"], output, editing=editing)
         from app.convert.pptx.generator import generate_pptx_from_ir
+        # Cap the long edge on unusually large scans, e.g. posters.
+        longest = max(max(p["page_width_pt"], p["page_height_pt"]) for p in pages["pages"])
+        dpi = max(1, min(200, int(4096 * 72 / longest)))
         generate_pptx_from_ir(
             pages, output.resolve(), artifacts_dir=artifacts,
-            scanned_render_dpi=90, text_erase_mode="fill",
+            scanned_render_dpi=dpi, text_erase_mode="fill",
             scanned_page_mode="segmented", export_final_preview_images=False,
         )
         if editing:

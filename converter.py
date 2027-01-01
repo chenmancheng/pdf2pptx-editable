@@ -107,5 +107,6 @@ def convert(data: bytes, editing=False) -> bytes:
         for page in doc:
             _add_page(deck, page, width, height, editing)
     output = BytesIO()
+    deck._element.set("autoCompressPictures", "0")
     deck.save(output)
     return output.getvalue()

@@ -108,13 +108,13 @@ input[type=checkbox]{accent-color:#4159de;width:17px;height:17px;vertical-align:
 </div>
 <label hidden id="editing-label"><input id="editing" type="checkbox"> <span id="editing-name">为直接改字预留空间（扫描件试用）</span><br>
 <span id="editing-note">部分标题会调整对齐、字号和位置。加长后请检查装饰图、标签和换行。</span></label>
-<footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用） · <a href="https://github.com/chenmancheng/pdf2pptx-editable/tree/v0.4.7">v0.4.7 源码</a></footer>
+<footer>原生 PDF 直接提取 · 扫描件自动启用本地 OCR（试用） · <a href="https://github.com/chenmancheng/pdf2pptx-editable/tree/v0.4.8">v0.4.8 源码</a></footer>
 <div id="convert-preview" class="preview" hidden></div>
 </section>
-<p id="legacy" hidden><a href="http://127.0.0.1:8774/">打开新版拆页 v0.4.7</a></p>
+<p id="legacy" hidden><a href="http://127.0.0.1:8774/">打开新版拆页 v0.4.8</a></p>
 <section hidden id="fit-panel" aria-labelledby="fit-heading">
 <h2 id="fit-heading">改字后文字越界了？</h2>
-<p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 80 MB。<br>
+<p>保存用拆页生成并改过字的 PPTX，再上传副本调整字号。文件不超过 100 MB。<br>
 默认每页只调整一个标题，选择未组合、横排单行、至少 4 字的文本框中字号最大的一个，同字号优先选靠上的。<br>
 支持格式统一的微软雅黑和宋体，最小调整至 14 磅。请在下载后复核排版。</p>
 <label hidden id="scope-label"><input type="checkbox" id="extended"> 同时检查正文、组内文字、手动换行和倾斜标题（至少 4 字）<br>
@@ -159,14 +159,14 @@ fetch('/openapi.json', {cache:'no-store'}).then(r => r.json()).then(schema => {
     byId('version').textContent = 'v0.4.0 · 本地测试版';
   }
   const version = schema.info?.version;
-  const release = version === '0.4.7' || version === '0.4.1' || version === '0.4.0';
+  const release = version === '0.4.8' || version === '0.4.1' || version === '0.4.0';
   if (release || version === '0.4.0-rc.3' || version === '0.4.0-rc.2') {
     byId('editing-label').hidden = byId('scope-label').hidden = false;
     byId('version').textContent = release ? 'v' + version + ' · 本地版' :
       'v' + version.replace('-rc.', ' RC') + ' · 本地测试版';
   }
-  byId('legacy').hidden = version === '0.4.7';
-  if (version === '0.4.7') {
+  byId('legacy').hidden = version === '0.4.8';
+  if (version === '0.4.8') {
     byId('editing-name').textContent = '保留图表底图并为改字预留空间（试用）';
     byId('editing-note').textContent = '复杂插图可能合成背景，部分照片可单独移动。长英文行仍可能越界，请下载后复核。';
   }
@@ -414,7 +414,7 @@ fitFile.onchange = async () => {
   fitFile.value = '';
   if (!file || fitStart.disabled) return;
   byId('extended').disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = true;
-  const issue = await checkFile(file, 'PPTX', 80);
+  const issue = await checkFile(file, 'PPTX', 100);
   byId('extended').disabled = fitPages.disabled = fitPick.disabled = fitStart.disabled = false;
   if (issue) {
     fitError.textContent = issue + (fitSelected ? ' 当前文件未更换。' : '');

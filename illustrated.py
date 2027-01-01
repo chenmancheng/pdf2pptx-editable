@@ -26,16 +26,40 @@ from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.dml.color import RGBColor
 
 
-def background_picture(image):
-    import os
-    if os.getenv("PILOT_COMPACT") != "1":
-        return picture(image)
-    from PIL import Image
-    stream = BytesIO()
-    Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)).save(
-        stream, "JPEG", quality=94, subsampling=0)
-    stream.seek(0)
-    return stream
+def detail_source(page, analysis):
+    """Keep segmentation coordinates stable and render the output at source density."""
+    width = analysis.shape[1]
+    for item in page.get_image_info():
+        rect = pymupdf.Rect(item["bbox"])
+        if rect.width >= page.rect.width * .75 and rect.height >= page.rect.height * .75:
+            width = max(width, round(item["width"] * page.rect.width / rect.width))
+    # Bound per-page allocation for untrusted PDFs on the small pilot host.
+    width = min(width, 4096, int((12_000_000 * page.rect.width / page.rect.height)**.5))
+    if width <= analysis.shape[1]:
+        return analysis
+    scale = width / page.rect.width
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+    return cv2.cvtColor(np.frombuffer(pix.samples_mv, np.uint8).reshape(
+        pix.height, pix.width, 3), cv2.COLOR_RGB2BGR)
+
+
+def detail_layer(source, analysis, layer, x=0, y=0):
+    """Use source pixels wherever the layer has not been retouched."""
+    h, w = layer.shape[:2]
+    if source is analysis:
+        return layer
+    sy, sx = source.shape[0] / analysis.shape[0], source.shape[1] / analysis.shape[1]
+    crop = source[round(y*sy):round((y+h)*sy), round(x*sx):round((x+w)*sx)]
+    size = (crop.shape[1], crop.shape[0])
+    colors = layer[:, :, :3]
+    changed = np.any(colors != analysis[y:y+h, x:x+w], axis=2).astype(np.uint8)
+    if changed.any():
+        # Cover antialiased edges of erased strokes without blurring the original.
+        mask = cv2.resize(changed * 255, size, interpolation=cv2.INTER_NEAREST_EXACT)
+        crop = cv2.copyTo(cv2.resize(colors, size, interpolation=cv2.INTER_CUBIC), mask, crop.copy())
+    if layer.shape[2] == 4:
+        return np.dstack((crop, cv2.resize(layer[:, :, 3], size)))
+    return crop
 
 
 def picture(image):
@@ -94,6 +118,7 @@ def render(source, pages, output, editing=False):
             pix = page.get_pixmap(matrix=pymupdf.Matrix(1800/page.rect.width, 1800/page.rect.width))
             image = cv2.cvtColor(np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3), cv2.COLOR_RGB2BGR)
             h, w = image.shape[:2]
+            source_pixels = detail_source(page, image)
             mask = np.zeros((h, w), np.uint8)
             precision_strokes = np.zeros_like(mask)
             def bounds(item):
@@ -203,7 +228,7 @@ def render(source, pages, output, editing=False):
                     pixels, repaired, (x, y, r, b) = cut
                     area = mask[y:b, x:r]
                     bridges.append((x, y, r, b, repaired))
-                patches.append((picture(pixels), position(x, y, r, b)))
+                patches.append((picture(detail_layer(source_pixels, image, pixels, x, y)), position(x, y, r, b)))
                 area[:] = 255
                 if (x == 0 or r == w) and (y == 0 or b == h) and r-x < w*.35 and b-y < h*.45:
                     corners.append((x,y,r,b))
@@ -220,15 +245,14 @@ def render(source, pages, output, editing=False):
                         continue
                     rgba = cv2.cvtColor(image[y:b, x:r], cv2.COLOR_BGR2BGRA)
                     rgba[:, :, 3] = alpha
-                    patches.append((picture(rgba), position(x, y, r, b)))
+                    patches.append((picture(detail_layer(source_pixels, image, rgba, x, y)), position(x, y, r, b)))
                     area[foreground] = 255
                     transparent_objects[y:b, x:r][foreground] = 255
             # Fill only removed rectangles. Keep every other source pixel intact.
             if mask.any():
-                small = cv2.resize(image,(600,h//3),interpolation=cv2.INTER_AREA)
-                holes = cv2.resize(cv2.dilate(mask,np.ones((7,7),np.uint8)),(600,h//3))
-                fill = cv2.inpaint(small,holes,3,cv2.INPAINT_NS)
-                background = cv2.copyTo(cv2.resize(fill,(w,h)),mask,image.copy())
+                holes = cv2.dilate(mask, np.ones((7, 7), np.uint8))
+                fill = cv2.inpaint(image, holes, 3, cv2.INPAINT_NS)
+                background = cv2.copyTo(fill, mask, image.copy())
                 for rect in corners:
                     restore_paper(image, background, rect, mask)
                 repair_text_strokes(image, background, precision_strokes)
@@ -244,7 +268,7 @@ def render(source, pages, output, editing=False):
                     for (x, y, r, b), alpha in cards:
                         card = cv2.cvtColor(background[y:b, x:r], cv2.COLOR_BGR2BGRA)
                         card[:, :, 3] = alpha
-                        patches.append((picture(card), position(x, y, r, b)))
+                        patches.append((picture(detail_layer(source_pixels, image, card, x, y)), position(x, y, r, b)))
                         card_mask[y:b, x:r] |= alpha
                     repair_object_background(background, cleared, card_mask, blocked & ~card_mask)
                     for rect, alpha in cards:
@@ -265,8 +289,8 @@ def render(source, pages, output, editing=False):
                 scene = extract_scene_object(background, blocked)
                 if scene is not None:
                     background, rgba, (x, y, r, b) = scene
-                    patches.append((picture(rgba), position(x, y, r, b)))
-            slide.shapes.add_picture(background_picture(background),0,0,deck.slide_width,deck.slide_height)
+                    patches.append((picture(detail_layer(source_pixels, image, rgba, x, y)), position(x, y, r, b)))
+            slide.shapes.add_picture(picture(detail_layer(source_pixels, image, background)),0,0,deck.slide_width,deck.slide_height)
             pictures = [slide.shapes.add_picture(blob,*box) for blob,box in patches]
             members = [[] for _ in cards]
             for value,(x,y,r,b),color,angle in labels:
@@ -309,4 +333,5 @@ def render(source, pages, output, editing=False):
         from edit_room import reserve
         for slide in deck.slides:
             reserve(slide, deck.slide_width, deck.slide_height)
+    deck._element.set("autoCompressPictures", "0")
     deck.save(output)
