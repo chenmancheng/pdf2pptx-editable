@@ -21,10 +21,10 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.5", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.6", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
-MAX_BYTES = 20 * 1024 * 1024
+MAX_BYTES = 50 * 1024 * 1024
 # MuPDF must not process concurrent documents in different threads.
 conversion_lock = Lock()
 preview_lock = Lock()
@@ -142,7 +142,7 @@ def export(file: UploadFile, editing: bool = False):
     started = monotonic()
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise HTTPException(413, "文件超过 20 MB。")
+        raise HTTPException(413, "文件超过 50 MB。")
     try:
         with conversion_slot():
             try:

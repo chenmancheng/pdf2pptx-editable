@@ -23,7 +23,7 @@ class LocalReleaseTests(unittest.IsolatedAsyncioTestCase):
         await self.blocked(403, origin="https://example.invalid")
 
     async def test_body_limit(self):
-        await self.blocked(413, **{"content-length":str(21*1024**2)})
+        await self.blocked(413, **{"content-length":str(51*1024**2)})
 
     async def test_busy_before_upload(self):
         with conversion_slot():
