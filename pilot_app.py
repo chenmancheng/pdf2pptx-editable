@@ -30,7 +30,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.6", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.7", docs_url=None, redoc_url=None)
 hosts = ["localhost", "127.0.0.1"]
 public_host = os.getenv("PILOT_HOST", "").lower()
 TUNNEL_SUFFIXES = ("trycloudflare.com", "pinggy.net", "pinggy-free.link", "pinggy.link", "pinggy.io")
@@ -41,7 +41,7 @@ if public_host:
         hosts.extend("*." + s for s in TUNNEL_SUFFIXES)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 logger = logging.getLogger(__name__)
-MAX_BYTES = 50 * 1024 * 1024
+MAX_BYTES = 100 * 1024 * 1024
 # MuPDF must not process concurrent documents in different threads.
 conversion_lock = Lock()
 preview_lock = Lock()
@@ -183,7 +183,7 @@ def object_summary(data: bytes) -> dict[str, str]:
 def export(file: UploadFile, editing: bool = False):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise HTTPException(413, "文件超过 50 MB。")
+        raise HTTPException(413, "文件超过 100 MB。")
     return build_deck(data, editing)
 
 def build_deck(data, editing, progress=None):
@@ -313,7 +313,7 @@ def run_job(key):
 def submit(file: UploadFile, editing: bool = False):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise HTTPException(413, "文件超过 50 MB。")
+        raise HTTPException(413, "文件超过 100 MB。")
     key = token_urlsafe(24)
     with job_lock:
         if sum(j["state"] != "done" for j in jobs.values()) >= 4:
