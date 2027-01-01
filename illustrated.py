@@ -3,6 +3,7 @@ from io import BytesIO
 import unicodedata
 import sys
 from pathlib import Path
+from vertical_ink import column
 from segmentation import regions_for, supplemental_regions
 from repair032 import repair_object_background, cut_paper_object
 from scene041 import extract_scene_object
@@ -89,6 +90,7 @@ def render(source, pages, output, editing=False):
                 return tuple(Pt(k*960/w) for k in (x,y,r-x,b-y))
             blocked = mask.copy()
             labels = []
+            columns = {}
             page_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             linked = linked_labels(page_gray, model["elements"], bounds)
             for index, line in enumerate(model["elements"]):
@@ -112,6 +114,20 @@ def render(source, pages, output, editing=False):
                     continue
                 (x,y,r,b), value = recover(page_gray, (x,y,r,b), line["text"])
                 crop = image[y:b,x:r]
+                vertical = column(crop, value)
+                if vertical is not None:
+                    ink, color = vertical
+                    box = (x,y,r,b)
+                    l,t = max(0,x-6),max(0,y-6)
+                    u,v = min(w,r+6),min(h,b+6)
+                    padded = np.zeros((v-t,u-l), np.uint8)
+                    padded[y-t:b-t,x-l:r-l] = ink
+                    padded = cv2.dilate(padded, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(5,5)))
+                    columns[box] = ((l,t,u,v), padded)
+                    blocked[y:b,x:r] = 255
+                    mask[t:v,l:u] |= padded
+                    labels.append((value,box,RGBColor(*map(int,color[::-1])),0))
+                    continue
                 gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
                 # Large pale round ornaments are frequently misread as a lone O.
                 if line["text"].strip() in ("O", "o") and b-y > .16*h and gray.min() > 170:
@@ -222,6 +238,15 @@ def render(source, pages, output, editing=False):
                     background = cleared
             for x, y, r, b, repaired in bridges:
                 background[y:b, x:r] = repaired
+            for (x,y,r,b), ink in columns.values():
+                # Sample nearby paper texture at full resolution, including box edges.
+                l, t = max(0, x-8), max(0, y-8)
+                source_crop = image[t:b+8,l:r+8]
+                holes = mask[t:b+8,l:r+8]
+                fixed = cv2.inpaint(source_crop, holes, 3, cv2.INPAINT_NS)
+                from vertical_ink import restore_grain
+                restored = restore_grain(source_crop, fixed, holes)
+                cv2.copyTo(restored[y-t:b-t,x-l:r-l], ink, background[y:b,x:r])
             if not patches:
                 scene = extract_scene_object(background, blocked)
                 if scene is not None:
@@ -251,6 +276,18 @@ def render(source, pages, output, editing=False):
                 run.font.name = "Microsoft YaHei"
                 run.font.size = Pt(max(1,min((b-y)*.78,(r-x)/units)*960/w))
                 run.font.color.rgb = color
+                if (x,y,r,b) in columns:
+                    frame._txBody.bodyPr.set("vert", "eaVert")
+                    shape.top += Pt(2)
+                    pitch = (b-y)/len(value)*960/w
+                    size = min(.78*pitch, .86*(r-x)*960/w)
+                    run.font.size = Pt(size)
+                    run.font.bold = True
+                    from pptx.oxml.xmlchemy import OxmlElement
+                    ea = OxmlElement("a:ea")
+                    ea.set("typeface", "Microsoft YaHei")
+                    run._r.get_or_add_rPr().append(ea)
+                    run._r.get_or_add_rPr().set("spc", str(round((pitch-size)*100)))
             for i, items in enumerate(members):
                 if items:
                     slide.shapes.add_group_shape([pictures[i], *items])
