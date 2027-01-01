@@ -6,6 +6,7 @@ from pathlib import Path
 from segmentation import regions_for, supplemental_regions
 from repair032 import repair_object_background, cut_paper_object
 from scene041 import extract_scene_object
+from erase_edges import decoration, nested_repeat, recover, linked_labels
 from cards033 import find_repeated_cards, restore_paper
 from extras033 import find_label_panels
 from mosaic033 import repair_text_strokes, try_text_mask
@@ -88,10 +89,28 @@ def render(source, pages, output, editing=False):
                 return tuple(Pt(k*960/w) for k in (x,y,r-x,b-y))
             blocked = mask.copy()
             labels = []
-            for line in model["elements"]:
+            page_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            linked = linked_labels(page_gray, model["elements"], bounds)
+            for index, line in enumerate(model["elements"]):
+                if index in linked:
+                    if linked[index] is None:
+                        continue
+                    box, value = linked[index]
+                    x,y,r,b = box
+                    blocked[y:b,x:r] = 255
+                    ink = cv2.inRange(page_gray[y:b,x:r], 0, 154)
+                    color = np.median(image[y:b,x:r][ink > 0], axis=0)
+                    mask[y:b,x:r] |= cv2.dilate(ink, np.ones((7,7),np.uint8))
+                    labels.append((value,box,RGBColor(*map(int,color[::-1])),0))
+                    continue
+                if nested_repeat(line, model["elements"]):
+                    continue
                 x,y,r,b = bounds(line)
                 if r<=x or b<=y:
                     continue
+                if decoration(page_gray, (x,y,r,b), line["text"].strip()):
+                    continue
+                (x,y,r,b), value = recover(page_gray, (x,y,r,b), line["text"])
                 crop = image[y:b,x:r]
                 gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
                 # Large pale round ornaments are frequently misread as a lone O.
@@ -134,7 +153,7 @@ def render(source, pages, output, editing=False):
                         cv2.bitwise_or(mask[y:b,x:r], ink, dst=mask[y:b,x:r])
                         cv2.bitwise_or(precision_strokes[y:b,x:r], ink,
                                        dst=precision_strokes[y:b,x:r])
-                labels.append((line["text"],box,RGBColor(*map(int,color[::-1])),angle))
+                labels.append((value,box,RGBColor(*map(int,color[::-1])),angle))
             patches = []
             cards = []
             corners = []
