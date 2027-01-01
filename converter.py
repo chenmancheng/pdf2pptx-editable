@@ -7,6 +7,7 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
 from pptx.util import Pt
+from native042 import layers, editing_space
 
 
 class ScanRequired(ValueError):
@@ -29,7 +30,8 @@ def _image_stream(block):
 def _add_line(slide, line, bounds, scale):
     if not any(span["text"].strip() for span in line["spans"]):
         return
-    frame = slide.shapes.add_textbox(*bounds).text_frame
+    shape = slide.shapes.add_textbox(*bounds)
+    frame = shape.text_frame
     frame.margin_left = frame.margin_right = 0
     frame.margin_top = frame.margin_bottom = 0
     frame.auto_size = MSO_AUTO_SIZE.NONE
@@ -47,9 +49,10 @@ def _add_line(slide, line, bounds, scale):
         font.bold = bool(span["flags"] & pymupdf.TEXT_FONT_BOLD)
         font.italic = bool(span["flags"] & pymupdf.TEXT_FONT_ITALIC)
         font.color.rgb = RGBColor.from_string(f'{span["color"]:06X}')
+    return shape
 
 
-def _add_page(deck, page, width, height):
+def _add_page(deck, page, width, height, editing=False):
     area = page.rect
     scale = min(width / area.width, height / area.height)
     dx = (width - area.width * scale) / 2
@@ -64,16 +67,22 @@ def _add_page(deck, page, width, height):
         raise ScanRequired(f"第 {page.number + 1} 页没有可提取文字，暂不支持扫描件或纯图片页。")
     blocks = page.get_text("dict")["blocks"]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
-    for block in blocks:
-        if block["type"] == 1:
-            slide.shapes.add_picture(_image_stream(block), *bounds(block))
-    for block in blocks:
-        if block["type"] == 0:
-            for line in block["lines"]:
-                _add_line(slide, line, bounds(line), scale)
+    artwork = layers(page, blocks) if editing else None
+    if artwork:
+        for item, png in artwork:
+            slide.shapes.add_picture(BytesIO(png), *bounds(item))
+    else:
+        for block in blocks:
+            if block["type"] == 1:
+                slide.shapes.add_picture(_image_stream(block), *bounds(block))
+    lines = [line for block in blocks if block["type"] == 0 for line in block["lines"]]
+    for line in lines:
+        shape = _add_line(slide, line, bounds(line), scale)
+        if shape and editing and not page.rotation and len(lines) < 1500:
+            editing_space(lines, shape, line, area, scale)
 
 
-def convert(data: bytes) -> bytes:
+def convert(data: bytes, editing=False) -> bytes:
     """Convert one PDF to PPTX in memory. Reject unsupported input."""
     if not data or b"%PDF-" not in data[:1024]:
         raise ValueError("请选择有效的 PDF 文件。")
@@ -96,7 +105,7 @@ def convert(data: bytes) -> bytes:
             raise ValueError("页面宽高比超出 PowerPoint 支持范围。")
         deck.slide_width, deck.slide_height = Pt(width), Pt(height)
         for page in doc:
-            _add_page(deck, page, width, height)
+            _add_page(deck, page, width, height, editing)
     output = BytesIO()
     deck.save(output)
     return output.getvalue()

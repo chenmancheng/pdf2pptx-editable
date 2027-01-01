@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>拆页 · 内测记录</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f7;color:#183139;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:880px;margin:auto;padding:32px 18px}
+header,footer,.row{display:flex;gap:12px;align-items:center;justify-content:space-between}
+header{color:#08675e;font-weight:700}
+header small{background:#dfefea;border-radius:18px;padding:4px 12px}
+h1{font-size:30px;margin:24px 0 0}
+p{margin:6px 0 16px;color:#455f66;font-size:14px}
+section{margin:18px 0;padding:24px;background:white;border:1px solid #d7e1e5;border-radius:16px}
+h2{font-size:18px;margin:0 0 16px}
+h2 span{font:600 14px monospace;color:#097566;margin-right:10px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+label{display:block;font-size:14px;font-weight:600;min-width:0}
+input,select,textarea,button{font:inherit;font-size:16px;border-radius:8px;padding:10px;border:1px solid #c5d2d7;min-height:46px;background:#fbfcfd;color:inherit}
+input,select,textarea{width:100%;margin-top:5px;font-weight:400}
+textarea{display:block;resize:vertical}
+button{cursor:pointer;padding:10px 18px}
+button.primary{background:#06685c;color:white;border-color:#06685c;font-weight:600}
+:focus-visible{outline:3px solid #21a69c;outline-offset:2px}
+.row{display:grid;grid-template-columns:1fr 200px;padding:10px 0;border-top:1px solid #e2e9ec}
+.row select{margin:0}
+.row small{display:block;font-size:14px;font-weight:400;color:#526771}
+.wide{grid-column:1/-1}
+aside{padding:12px 16px;background:#fff5da;color:#764611;border-radius:8px;font-size:14px}
+output{display:block;color:#08675e;font-size:14px;margin-top:14px}
+@media(max-width:620px){main{padding:18px 12px}section{padding:16px}.grid,.row{grid-template-columns:1fr}.row{gap:6px}h1{font-size:25px}button{padding:9px 12px}}
+</style>
+<main>
+<header><span>拆页　/　试用观察</span><small>本机离线 · v0.5.0 准备</small></header>
+<h1>一份材料，一条记录</h1>
+<p>请先征得同意。只用匿名编号，不记录姓名、联系方式、学生信息或文件名。此页不上传、不自动保存，刷新前请导出。</p>
+<aside>如发现信息泄露、原件被覆盖、丢页或文件打不开，立即停止本轮试用，记录已测项目，其余选“不适用”。</aside>
+<form autocomplete="off" id="record">
+<section>
+<h2><span>01</span>测试环境</h2>
+<div class="grid">
+<label>匿名编号<select name="匿名编号" required><option value="">请选择</option></select></label>
+<label>拆页版本<input name="版本" required placeholder="如 0.4.2" pattern="v?[0-9]+[.][0-9]+[.][0-9]+" maxlength="20"></label>
+<label>软件及版本<input name="软件及版本" placeholder="如 WPS 12.0" maxlength="36" required pattern=".*\S.*"></label>
+<label>材料类型<select name="材料类型" required><option value="">请选择</option><option>绘本</option><option>教学课件</option><option>家长会</option><option>科普资料</option><option>工作汇报</option><option>其他</option></select></label>
+<label>PDF 页数<input type="number" name="页数" min="1" max="50" required></label>
+<label>转换秒数<input type="number" name="转换秒数" step="any" min="0" placeholder="未完成可留空"></label>
+</div>
+</section>
+<section>
+<h2><span>02</span>任务结果</h2>
+<div id="tasks"></div>
+</section>
+<section>
+<h2><span>03</span>使用评价</h2>
+<div class="grid">
+<label>是否可直接使用<select name="是否可直接使用" required><option value="">请选择</option><option>是</option><option>否</option><option>未评估</option></select></label>
+<label>返工分钟<input type="number" name="返工分钟" step="any" min="0" placeholder="未评估可留空"></label>
+<label>问题页码<input name="问题页码" placeholder="例如 2、5、8" maxlength="150" pattern="[0-9，,、 ]*"></label>
+<label class="wide">操作及现象<textarea name="操作及现象" rows="3" maxlength="500" placeholder="记录具体操作、预期结果和实际现象。"></textarea></label>
+<label>是否愿意继续使用<select name="是否愿意继续使用" required><option value="">请选择</option><option>是</option><option>否</option><option>不确定</option><option>未评估</option></select></label>
+<label class="wide">建议<textarea name="建议" rows="2" maxlength="500" placeholder="最想改进哪一步？"></textarea></label>
+</div>
+</section>
+<p>导出文件将保存在本机下载目录。核对文件后再清空表单，下一位请使用新的浏览器会话。</p>
+<footer><button id="clear" type="button">清空记录</button><button type="submit" class="primary">导出 CSV</button></footer>
+<output id="status" aria-live="polite"></output>
+</form>
+</main>
+<script>
+'use strict';
+const form = document.querySelector('#record');
+const statusText = document.querySelector('#status');
+const ids = form.elements.namedItem('匿名编号');
+for(let i=1;i<=10;i++) ids.add(new Option('P'+String(i).padStart(2,'0')));
+const tasks = [
+  ['独立转换','转换 PDF','从选择文件到出现下载入口。'],
+  ['找到提示','理解预览提示','没有提示时检查一页细节。'],
+  ['长标题','把标题改长约一半','观察标题和装饰图、标签的间距。'],
+  ['两行正文','把正文改为两行','留意文字截断和相邻图层遮挡。'],
+  ['移图后背景','移开图片再移回','检查残边、色块和轮廓，异常写入下方记录。'],
+  ['保存重开','另存副本并重新打开','确认文字修改和图层保留。']
+];
+for(const [name,title,hint] of tasks){
+  const row = document.createElement('label');
+  row.className='row';
+  const text = document.createElement('span');
+  text.textContent=title;
+  const note = document.createElement('small');
+  note.textContent=hint;
+  text.append(note);
+  const select=document.createElement('select');
+  select.required=true;
+  select.name=name;
+  select.add(new Option('请选择',''));
+  for (const result of ['独立完成','提示后完成','失败','不适用']) select.add(new Option(result));
+  row.append(text,select);
+  document.querySelector('#tasks').append(row);
+}
+function resetRecord(){
+  form.reset();
+  statusText.textContent='';
+}
+window.addEventListener('pageshow', resetRecord);
+document.querySelector('#clear').onclick=()=>{
+  if(confirm('清空当前记录？未导出的内容将丢失。')) resetRecord();
+};
+form.oninput=()=>{ statusText.textContent=''; };
+function csvCell(value){
+  let text=String(value);
+  // Keep formula-like values as literal text, including hidden whitespace prefixes.
+  if (/^[\s\p{Cc}\p{Cf}]*[=+@\-＝＋＠－]/u.test(text) || /^[\t\n\r]/.test(text)) text="'"+text;
+  return '"'+text.replaceAll('"','""')+'"';
+}
+form.onsubmit=event=>{
+  event.preventDefault();
+  const entries=[...new FormData(form)];
+  const lines=[0,1].map(i=>entries.map(pair=>csvCell(pair[i])).join(','));
+  const blob=new Blob(['\uFEFF',lines.join('\r\n'),'\r\n'],{type:'text/csv;charset=utf-8'});
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download='拆页反馈-'+ids.value+'-'+Date.now()+'.csv';
+  link.click();
+  window.setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  statusText.textContent='已请求导出，请检查下载目录。当前记录仍保留在页面中。';
+};
+</script>
+</html>

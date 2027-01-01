@@ -21,7 +21,7 @@ from title_fit import repair
 from converter import ScanRequired, convert
 from preview_store import PreviewStore
 
-app = FastAPI(version="0.4.1", docs_url=None, redoc_url=None)
+app = FastAPI(version="0.4.2", docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 logger = logging.getLogger(__name__)
 MAX_BYTES = 20 * 1024 * 1024
@@ -146,7 +146,7 @@ def export(file: UploadFile, editing: bool = False):
     try:
         with conversion_slot():
             try:
-                output = convert(data)
+                output = convert(data, editing=editing)
                 engine = "native"
             except ScanRequired:
                 output = segmented(data, editing)

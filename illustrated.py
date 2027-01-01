@@ -141,7 +141,10 @@ def render(source, pages, output, editing=False):
             bridges = []
             transparent_objects = np.zeros_like(mask)
             existing = [bounds(region) for region in model["image_regions"]]
+            compact = page.rect.width < 1000
             for x,y,r,b in regions_for(image, blocked, existing):
+                if compact and min(x, y, w-r, h-b) < 5:
+                    continue
                 area = mask[y:b,x:r]
                 if not area.size or area.any():
                     continue
@@ -156,7 +159,12 @@ def render(source, pages, output, editing=False):
                 if (x == 0 or r == w) and (y == 0 or b == h) and r-x < w*.35 and b-y < h*.45:
                     corners.append((x,y,r,b))
             if not patches:
-                for (x, y, r, b), alpha in supplemental_regions(image, blocked):
+                if compact:
+                    from paper042 import paper_subjects
+                    regions = paper_subjects(image, blocked)
+                else:
+                    regions = supplemental_regions(image, blocked)
+                for (x, y, r, b), alpha in regions:
                     area = mask[y:b, x:r]
                     foreground = alpha > 0
                     if not foreground.any() or area[foreground].any():

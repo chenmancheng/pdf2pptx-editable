@@ -23,16 +23,20 @@ def filter_scan(text, regions, height):
     return text, [region for region in regions if clear_of_text(region)] if text else []
 
 
-def scan_only_pages(source):
+def scan_only_pages(source, editing=False):
     """Skip table and embedded image extraction for full-page illustrated scans."""
     import pymupdf
     with pymupdf.open(source) as doc:
         first = doc[0].rect
-        if first.width < 1000 or first.width <= first.height:
+        if first.width <= first.height or first.width < (500 if editing else 1000):
             return None
         pages = []
         for page in doc:
             if page.rect != first or page.rotation or page.get_text("text").strip():
+                return None
+            if first.width < 1000 and not any(
+                pymupdf.Rect(im["bbox"]).contains(page.rect) for im in page.get_image_info()
+            ):
                 return None
             pages.append(dict(has_text_layer=False, page_width_pt=first.width,
                               page_height_pt=first.height))
@@ -47,7 +51,8 @@ def convert(source: Path, output: Path, editing=False) -> None:
     # Each conversion already runs in a separate process.
     cv2.setNumThreads(1)
     with TemporaryDirectory(prefix="pdf2ppt-") as artifacts:
-        pages = scan_only_pages(source)
+        pages = scan_only_pages(source, editing)
+        full_scan = pages is not None
         if pages is None:
             from app.convert.pdf_parser import parse_pdf_to_ir
             pages = parse_pdf_to_ir(source.resolve(), artifacts)
@@ -58,7 +63,7 @@ def convert(source: Path, output: Path, editing=False) -> None:
                 page["elements"], page["image_regions"] = filter_scan(
                     text, regions, page["page_height_pt"]
                 )
-        if all(not page["has_text_layer"] and page["page_width_pt"] >= 1000
+        if full_scan or all(not page["has_text_layer"] and page["page_width_pt"] >= 1000
                and page["page_width_pt"] == pages["pages"][0]["page_width_pt"]
                and page["page_height_pt"] == pages["pages"][0]["page_height_pt"]
                and page["page_width_pt"] > page["page_height_pt"] for page in pages["pages"]):
