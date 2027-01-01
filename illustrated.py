@@ -4,6 +4,7 @@ import unicodedata
 import sys
 from pathlib import Path
 from vertical_ink import column
+from label_color import sample_label
 from segmentation import regions_for, supplemental_regions
 from repair032 import repair_object_background, cut_paper_object
 from scene041 import extract_scene_object
@@ -130,6 +131,7 @@ def render(source, pages, output, editing=False):
             blocked = mask.copy()
             labels = []
             columns = {}
+            fills = []
             page_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             linked = linked_labels(page_gray, model["elements"], bounds)
             for index, line in enumerate(model["elements"]):
@@ -182,6 +184,16 @@ def render(source, pages, output, editing=False):
                     if dw > .85*(r-x) and dh > .65*(b-y):
                         box = (x+dx,y+dy,x+dx+dw,y+dy+dh)
                 sloped = sloped_title(gray) if len(line["text"].strip()) >= 4 else None
+                sampled = None if sloped else sample_label(image, (x, y, r, b))
+                if sampled:
+                    color, patch = sampled
+                    if patch is not None:
+                        l, t, ink, filled = patch
+                        dy, dx = ink.shape
+                        mask[t:t+dy, l:l+dx] |= ink
+                        fills.append(patch)
+                        labels.append((value, box, RGBColor(*map(int, color[::-1])), angle))
+                        continue
                 if sloped:
                     angle, (l,t,hx,hy), ink = sloped
                     box = (x+l,y+t,x+hx,y+hy)
@@ -261,6 +273,9 @@ def render(source, pages, output, editing=False):
                     repair_object_background(image, background, transparent_objects, blocked)
             else:
                 background = image
+            for l, t, ink, filled in fills:
+                dy, dx = ink.shape
+                cv2.copyTo(filled, ink, background[t:t+dy, l:l+dx])
             if not patches:
                 cards = find_repeated_cards(image, blocked) or find_label_panels(image, blocked)
                 if cards:
